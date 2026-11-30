@@ -51,6 +51,21 @@ Entries are ordered newest-first within each section.
 
 ### Changed
 
+- **Dev chain runs the gno-validator-tools devnet** — the `gnoland-test/`
+  devnet (compose file, bootstrap, genesis, entrypoint, templates, reinit) is
+  removed. `compose_dev_chain.yml` now mounts the single Samourai devnet of
+  gno-validator-tools through `DEVNET_DIR` (default
+  `../gno-validator-tools/devnet`). `make dev-up`, `dev-down`, `dev-logs` and
+  the gnomonitoring scenarios (`scenario-govdao-dead-chain`, `scenario-halt`)
+  move to a root `Makefile`, their scripts and `dev-chain-reset.sh` to
+  `scripts/dev-chain/`. The reset now also clears snapshotter state, tmkms
+  consensus state and old snapshots, writes `local` to the devnet's
+  `.signer-mode`, refuses to run against a live tmkms-signed devnet, and
+  refuses any genesis whose chain id is not `dev`. `make dev-up` refuses a
+  devnet older than gno-validator-tools `098b645`. A leftover `gnoland-test/`
+  directory (generated keys) is gitignored; delete it. Guide:
+  `docs/dev-chain.md`.
+
 - **Validator monikers resolve through one shared rule** — every query that
   returns a moniker (alerts, health and daily reports, score report,
   Prometheus labels, REST API, Telegram lists) now uses

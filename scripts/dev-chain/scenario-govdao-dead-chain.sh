@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # scenario-govdao-dead-chain.sh - reproduce the 2026-11-09 GovDAO delay
 # incident on the devnet and check that it is fixed. Run it through
-# 'make scenario-govdao-dead-chain', on a fresh chain ('make dev-up' first).
+# 'make scenario-govdao-dead-chain' at the repository root, on a fresh chain
+# ('make dev-up' first) built from a gno image older than v1.8.0: proposal #0
+# comes from the devnet's scenario1, which calls gno.land/r/gov/dao/v3/init.
 #
 # The incident: pearl-1 was enabled while its RPC endpoints were dead. One
 # failed DNS resolution at once, the other accepted connections and never
@@ -31,9 +33,18 @@
 # Without the fix, the cycle checks deadnet's 10 proposals at ~60s each, and
 # logs no skip line.
 set -euo pipefail
-cd "$(dirname "$0")"
 
-DEV_COMPOSE="${DEV_COMPOSE:-docker compose -f ../compose_dev_chain.yml --env-file ../.env --env-file .env}"
+# GNOMONITORING_DIR is this checkout (compose_dev_chain.yml, backend config).
+# DEVNET_DIR is the gno-validator-tools devnet the dev stack runs (default:
+# ../gno-validator-tools/devnet next to this checkout). The script runs from
+# DEVNET_DIR: its generated files (.env, .devaddrs.mk, .gnokey-dev/) live there.
+GNOMONITORING_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+want_devnet="${DEVNET_DIR:-$GNOMONITORING_DIR/../gno-validator-tools/devnet}"
+DEVNET_DIR="$(cd "$want_devnet" && pwd)" ||
+	{ echo "FAIL: devnet directory '$want_devnet' not found: clone gno-validator-tools next to this checkout or set DEVNET_DIR"; exit 1; }
+export DEVNET_DIR # compose_dev_chain.yml mounts the devnet through it
+cd "$DEVNET_DIR"
+DEV_COMPOSE="${DEV_COMPOSE:-docker compose -f $GNOMONITORING_DIR/compose_dev_chain.yml --env-file $GNOMONITORING_DIR/.env --env-file $DEVNET_DIR/.env}"
 RPC="${RPC:-http://localhost:26658}"
 PG_CONTAINER="${PG_CONTAINER:-gnomonitoring-postgres}"
 PG_USER="${PG_USER:-gnomonitoring}"
@@ -46,10 +57,14 @@ DEAD_PROPOSALS=10
 # The watcher runs every 5 minutes. After proposal #0 is executed, allow one
 # full cycle plus deadnet's two ~60s fetches, with margin.
 CYCLE_WAIT_SECONDS="${CYCLE_WAIT_SECONDS:-600}"
+# Used in shell arithmetic, which would evaluate an expression.
+[[ "$CYCLE_WAIT_SECONDS" =~ ^[0-9]+$ ]] || { echo "FAIL: CYCLE_WAIT_SECONDS must be a non-negative integer"; exit 1; }
 
-WORK_DIR="$PWD/.deadnet"
+# In this checkout (gitignored), not in the devnet: it holds a copy of the
+# backend config, secrets included.
+WORK_DIR="$GNOMONITORING_DIR/.deadnet"
 OVERRIDE="$WORK_DIR/compose.override.yml"
-BASE_CONFIG="$PWD/../backend/config_dev_chain.yaml"
+BASE_CONFIG="$GNOMONITORING_DIR/backend/config_dev_chain.yaml"
 
 psql_q() {
 	docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -tAc "$1"
@@ -110,7 +125,9 @@ wait_for() { # wait_for <seconds> <description> <command...>
 }
 
 echo ">>> Preconditions"
-docker ps --format '{{.Names}}' | grep -qx "$BACKEND" ||
+# Captured first: with pipefail, 'docker ps | grep -q' can fail on SIGPIPE.
+running="$(docker ps --format '{{.Names}}')"
+grep -qx "$BACKEND" <<<"$running" ||
 	fail "$BACKEND is not running: run 'make dev-up' first"
 curl -sf "$RPC/status" >/dev/null || fail "the dev chain RPC $RPC does not answer: run 'make dev-up' first"
 [ -f "$BASE_CONFIG" ] || fail "$BASE_CONFIG is missing"
@@ -124,6 +141,7 @@ purge_dead_chain # leftovers of an interrupted run
 echo ">>> Step 1: restart the backend with a dead second chain, '$DEAD_CHAIN'"
 umask 077 # the scenario config is a copy of the dev config, secrets included
 mkdir -p "$WORK_DIR"
+chmod 700 "$WORK_DIR" # a leftover directory may have other permissions
 python3 - "$BASE_CONFIG" "$WORK_DIR/config.yaml" "$DEAD_CHAIN" <<'PY'
 import sys
 import yaml
@@ -170,7 +188,7 @@ FROM generate_series(0, $((DEAD_PROPOSALS - 1))) AS g
 ON CONFLICT DO NOTHING" >/dev/null
 
 echo ">>> Step 3: create proposal #0 on dev"
-"$MAKE" --no-print-directory scenario1-propose
+"$MAKE" -C "$DEVNET_DIR" --no-print-directory scenario1-propose
 # The websocket inserts the row when it is connected. Insert it ourselves if it
 # has not after a short wait, so the scenario does not depend on that timing.
 dev_row_present() { [ "$(psql_q "SELECT count(*) FROM govdaos WHERE chain_id = 'dev' AND id = 0")" = 1 ]; }
@@ -183,7 +201,7 @@ row=$(psql_q "SELECT status || '|' || status_synced FROM govdaos WHERE chain_id 
 [ "$row" = "IN PROGRESS|true" ] || fail "proposal #0 must be tracked as IN PROGRESS (synced) before it is executed, got '$row'"
 
 echo ">>> Step 3b: vote YES and execute proposal #0"
-"$MAKE" --no-print-directory scenario1-execute
+"$MAKE" -C "$DEVNET_DIR" --no-print-directory scenario1-execute
 
 echo ">>> Step 4: wait for the status cycle that announces #0 (up to ${CYCLE_WAIT_SECONDS}s)"
 # evaluate prints "<dev line> <skip line> <deadnet fetch errors> <cycle>" for
