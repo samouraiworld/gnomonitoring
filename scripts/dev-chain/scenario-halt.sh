@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # scenario-halt.sh - schedule a chain halt by GovDAO vote on the devnet and
 # check that gnomonitoring announces it, reminds before it and reports the
-# chain resuming after it. Run it through 'make scenario-halt', on a fresh
-# chain built from gno v1.8.0 or later ('make dev-up' first).
+# chain resuming after it. Run it through 'make scenario-halt' at the
+# repository root, on a fresh chain built from gno v1.8.0 or later ('make
+# dev-up' first), with a host gnokey built from the same gno version.
 #
 # Steps:
 #   1. Shorten the reminder thresholds (halt_reminder_minutes and
@@ -30,9 +31,17 @@
 set -euo pipefail
 # printf and bc must agree on '.' as the decimal separator.
 export LC_ALL=C
-cd "$(dirname "$0")"
 
-DEV_COMPOSE="${DEV_COMPOSE:-docker compose -f ../compose_dev_chain.yml --env-file ../.env --env-file .env}"
+# GNOMONITORING_DIR is this checkout (compose_dev_chain.yml, backend config).
+# DEVNET_DIR is the gno-validator-tools devnet the dev stack runs (default:
+# ../gno-validator-tools/devnet next to this checkout). The script runs from
+# DEVNET_DIR: its generated files (.env, .devaddrs.mk, .gnokey-dev/) live there.
+GNOMONITORING_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+DEVNET_DIR="$(cd "${DEVNET_DIR:-$GNOMONITORING_DIR/../gno-validator-tools/devnet}" && pwd)" ||
+  { echo "FAIL: DEVNET_DIR '${DEVNET_DIR:-}' not found: clone gno-validator-tools next to this checkout or set DEVNET_DIR"; exit 1; }
+export DEVNET_DIR # compose_dev_chain.yml mounts the devnet through it
+cd "$DEVNET_DIR"
+DEV_COMPOSE="${DEV_COMPOSE:-docker compose -f $GNOMONITORING_DIR/compose_dev_chain.yml --env-file $GNOMONITORING_DIR/.env --env-file $DEVNET_DIR/.env}"
 RPC="${RPC:-http://localhost:26658}"
 PG_CONTAINER="${PG_CONTAINER:-gnomonitoring-postgres}"
 PG_USER="${PG_USER:-gnomonitoring}"
@@ -58,7 +67,7 @@ done
 [[ "$MIN_VERSION" =~ ^[A-Za-z0-9._+/-]*$ ]] || { echo "FAIL: MIN_VERSION has unexpected characters"; exit 1; }
 
 DEV_ADDR="$(awk '/^DEV_ADDR/{print $3}' .devaddrs.mk 2>/dev/null || true)"
-[[ "$DEV_ADDR" =~ ^g1[a-z0-9]+$ ]] || { echo "FAIL: DEV_ADDR missing from .devaddrs.mk (run 'make full-reinit')"; exit 1; }
+[[ "$DEV_ADDR" =~ ^g1[a-z0-9]+$ ]] || { echo "FAIL: DEV_ADDR missing from $DEVNET_DIR/.devaddrs.mk (run 'make full-reinit' there)"; exit 1; }
 
 psql_q() {
   docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc "$1"
@@ -143,7 +152,10 @@ gnokey_run "$WORK_DIR/member.gno" || echo "    (membership tx failed: already a 
 
 echo ">>> Step 3: schedule the halt by GovDAO vote"
 h0="$(height)"
-[[ "$h0" =~ ^[0-9]+$ ]] && [ "$h0" -ge 11 ] || { echo "FAIL: chain height '${h0}' too low to measure a pace"; exit 1; }
+if ! [[ "$h0" =~ ^[0-9]+$ ]] || [ "$h0" -lt 11 ]; then
+  echo "FAIL: chain height '${h0}' too low to measure a pace"
+  exit 1
+fi
 span=50
 [ "$h0" -gt "$span" ] || span=$((h0 - 1))
 t1="$(date -d "$(block_time "$h0")" +%s.%N)"

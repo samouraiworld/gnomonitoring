@@ -1,4 +1,5 @@
-# Backend config for compose_dev_chain.yml (local gnoland-test devnet).
+# Backend config for compose_dev_chain.yml (local devnet from gno-validator-tools,
+# see docs/dev-chain.md).
 # Copy to backend/config_dev_chain.yaml (gitignored) and adjust.
 
 backend_port: "8989"

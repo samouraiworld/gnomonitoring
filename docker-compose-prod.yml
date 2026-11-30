@@ -1,7 +1,7 @@
 # Production stack: Postgres + backend + panel.
 #   docker compose -f docker-compose-prod.yml up -d --build
-# For local end-to-end testing against the gnoland-test devnet, use
-# compose_dev_chain.yml instead (see gnoland-test/README.md).
+# For local end-to-end testing against the devnet, use
+# compose_dev_chain.yml instead (see docs/dev-chain.md).
 #
 # The project name is pinned so the Postgres volume stays "gnomonitoring_pgdata"
 # now that this file is no longer the directory's default docker-compose.yml.

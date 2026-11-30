@@ -41,7 +41,7 @@ Link the issue it closes: "Closes #123".
 
 <!--
 How was this verified beyond CI? For monitoring/alerting changes, name the
-gnoland-test scenario used (see gnoland-test/Makefile), or say explicitly that
+dev-chain scenario used (see docs/dev-chain.md), or say explicitly that
 the change was only covered by unit tests.
 -->
 

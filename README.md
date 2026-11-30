@@ -92,56 +92,36 @@ docker compose -f docker-compose-prod.yml up -d
 
 ## 🧪 Local devnet (end-to-end testing)
 
-The [`gnoland-test/`](gnoland-test/) directory ships a self-contained,
-Docker-based 3-validator Gno.land devnet used to exercise every gnomonitoring
-feature (participation tracking, WARNING/CRITICAL/RESOLVED alerts,
-chain-stagnation and RPC-error alerts, the GovDAO watcher, Prometheus metrics)
-end-to-end before merging.
-
-**Nothing secret or generated is committed** — keys, genesis, `.env` and the
-gnokey keybase are all regenerated from scratch by `bootstrap.sh` on each setup
-(addresses differ every run, which is fine: everything is derived from the same
-fresh keys). Requires a local clone of the
-[gno](https://github.com/gnolang/gno) repo to build the images.
+The local end-to-end stack ([`compose_dev_chain.yml`](compose_dev_chain.yml))
+runs gnomonitoring's backend and Postgres against the Samourai devnet from
+[gno-validator-tools](https://github.com/samouraiworld/gno-validator-tools)
+(`devnet/`, a Docker-based 3-validator Gno.land chain). It exercises every
+gnomonitoring feature (participation tracking, WARNING/CRITICAL/RESOLVED
+alerts, chain-stagnation and RPC-error alerts, the GovDAO watcher, halt
+notices, Prometheus metrics) end-to-end before merging. This repository keeps
+no devnet of its own: it finds that one through `DEVNET_DIR`, by default
+`../gno-validator-tools/devnet`.
 
 ```bash
-cd gnoland-test
-make full-reinit     # once: build images, regenerate keys/genesis
-cp ../.env.example ../.env   # if not done yet (POSTGRES_PASSWORD)
-cp ../backend/config_dev_chain.yaml.template ../backend/config_dev_chain.yaml
-make dev-up          # devnet + backend + Postgres, always from block 0
-make scenario1       # onboard a 4th validator via a GovDAO proposal
-make help            # full list of lifecycle + test-scenario targets
+git clone https://github.com/samouraiworld/gno-validator-tools ../gno-validator-tools
+GNO_REPO_PATH=/path/to/gno make -C ../gno-validator-tools/devnet full-reinit   # once: images, keys, genesis
+make -C ../gno-validator-tools/devnet down
+cp .env.example .env    # if not done yet (POSTGRES_PASSWORD)
+cp backend/config_dev_chain.yaml.template backend/config_dev_chain.yaml
+make dev-up             # devnet + backend + Postgres, always from block 0
+make scenario-halt      # gnomonitoring's own scenarios: make help
+make -C ../gno-validator-tools/devnet scenario1   # devnet scenarios: make -C ... help
 ```
 
-`make dev-up` runs [`compose_dev_chain.yml`](compose_dev_chain.yml): every
-start resets the chain to block 0 and purges the `dev` chain rows from the
-database (webhooks, alert contacts and Telegram subscriptions are kept).
+Every `make dev-up` resets the chain to block 0 and purges the `dev` chain
+rows from the database (webhooks, alert contacts and Telegram subscriptions
+are kept). Stop the local production stack first (`docker compose -f
+docker-compose-prod.yml down`): both use the same Postgres container.
 
-The same stack can be driven from the repository root. `up -d` resets the
-chain only when no validator is running (never started, or after `down` /
-`stop`); if any validator still answers it wipes nothing. To force a fresh chain:
-
-```bash
-# --profile phase2 also stops validator4; --build picks up Go changes
-docker compose -f compose_dev_chain.yml --env-file .env --env-file gnoland-test/.env --profile phase2 down
-docker compose -f compose_dev_chain.yml --env-file .env --env-file gnoland-test/.env up -d --build
-```
-
-Both `--env-file` flags are required: compose resolves `DOCKER_USER` /
-`GNO_IMAGE` (generated into `gnoland-test/.env`) and `POSTGRES_PASSWORD` (root
-`.env`) before starting anything; `chain-reset` refuses to run without them.
-
-Stop the local production stack first (`docker compose -f
-docker-compose-prod.yml down`): both use the same Postgres container. Details
-in [`gnoland-test/README.md`](gnoland-test/README.md#running-it-from-the-repository-root).
-
-Scenarios cover validator downtime (`scenario2`), chain halt/stagnation
-(`scenario3`), total RPC outage (`scenario4`), a rejected GovDAO proposal
-(`scenario5`) and alert resend dedup (`scenario-mute`); `make clean-all` nukes
-all generated state for a fully fresh run. See
-[`gnoland-test/README.md`](gnoland-test/README.md) for the full guide, the
-per-scenario assertions, and how to point the backend at the devnet.
+Scenarios need different gno versions (GovDAO `v3/init` before v1.8.0, chain
+halt from v1.8.0), with a host `gnokey` built from the same version. See
+[docs/dev-chain.md](docs/dev-chain.md) for the full guide: setup, a custom
+`DEVNET_DIR`, plain `docker compose` commands, scenarios and versions.
 
 ---
 
