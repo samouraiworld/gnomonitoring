@@ -37,8 +37,9 @@ export LC_ALL=C
 # ../gno-validator-tools/devnet next to this checkout). The script runs from
 # DEVNET_DIR: its generated files (.env, .devaddrs.mk, .gnokey-dev/) live there.
 GNOMONITORING_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-DEVNET_DIR="$(cd "${DEVNET_DIR:-$GNOMONITORING_DIR/../gno-validator-tools/devnet}" && pwd)" ||
-  { echo "FAIL: DEVNET_DIR '${DEVNET_DIR:-}' not found: clone gno-validator-tools next to this checkout or set DEVNET_DIR"; exit 1; }
+want_devnet="${DEVNET_DIR:-$GNOMONITORING_DIR/../gno-validator-tools/devnet}"
+DEVNET_DIR="$(cd "$want_devnet" && pwd)" ||
+  { echo "FAIL: devnet directory '$want_devnet' not found: clone gno-validator-tools next to this checkout or set DEVNET_DIR"; exit 1; }
 export DEVNET_DIR # compose_dev_chain.yml mounts the devnet through it
 cd "$DEVNET_DIR"
 DEV_COMPOSE="${DEV_COMPOSE:-docker compose -f $GNOMONITORING_DIR/compose_dev_chain.yml --env-file $GNOMONITORING_DIR/.env --env-file $DEVNET_DIR/.env}"

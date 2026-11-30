@@ -60,8 +60,11 @@ Entries are ordered newest-first within each section.
   move to a root `Makefile`, their scripts and `dev-chain-reset.sh` to
   `scripts/dev-chain/`. The reset now also clears snapshotter state, tmkms
   consensus state and old snapshots, writes `local` to the devnet's
-  `.signer-mode`, and refuses to run against a live tmkms-signed devnet.
-  Guide: `docs/dev-chain.md`.
+  `.signer-mode`, refuses to run against a live tmkms-signed devnet, and
+  refuses any genesis whose chain id is not `dev`. `make dev-up` refuses a
+  devnet older than gno-validator-tools `098b645`. A leftover `gnoland-test/`
+  directory (generated keys) is gitignored; delete it. Guide:
+  `docs/dev-chain.md`.
 
 - **Validator monikers resolve through one shared rule** — every query that
   returns a moniker (alerts, health and daily reports, score report,

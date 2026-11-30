@@ -39,8 +39,9 @@ set -euo pipefail
 # ../gno-validator-tools/devnet next to this checkout). The script runs from
 # DEVNET_DIR: its generated files (.env, .devaddrs.mk, .gnokey-dev/) live there.
 GNOMONITORING_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-DEVNET_DIR="$(cd "${DEVNET_DIR:-$GNOMONITORING_DIR/../gno-validator-tools/devnet}" && pwd)" ||
-	{ echo "FAIL: DEVNET_DIR '${DEVNET_DIR:-}' not found: clone gno-validator-tools next to this checkout or set DEVNET_DIR"; exit 1; }
+want_devnet="${DEVNET_DIR:-$GNOMONITORING_DIR/../gno-validator-tools/devnet}"
+DEVNET_DIR="$(cd "$want_devnet" && pwd)" ||
+	{ echo "FAIL: devnet directory '$want_devnet' not found: clone gno-validator-tools next to this checkout or set DEVNET_DIR"; exit 1; }
 export DEVNET_DIR # compose_dev_chain.yml mounts the devnet through it
 cd "$DEVNET_DIR"
 DEV_COMPOSE="${DEV_COMPOSE:-docker compose -f $GNOMONITORING_DIR/compose_dev_chain.yml --env-file $GNOMONITORING_DIR/.env --env-file $DEVNET_DIR/.env}"
@@ -56,6 +57,8 @@ DEAD_PROPOSALS=10
 # The watcher runs every 5 minutes. After proposal #0 is executed, allow one
 # full cycle plus deadnet's two ~60s fetches, with margin.
 CYCLE_WAIT_SECONDS="${CYCLE_WAIT_SECONDS:-600}"
+# Used in shell arithmetic, which would evaluate an expression.
+[[ "$CYCLE_WAIT_SECONDS" =~ ^[0-9]+$ ]] || { echo "FAIL: CYCLE_WAIT_SECONDS must be a non-negative integer"; exit 1; }
 
 # In this checkout (gitignored), not in the devnet: it holds a copy of the
 # backend config, secrets included.

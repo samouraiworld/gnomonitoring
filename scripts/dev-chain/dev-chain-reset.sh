@@ -45,6 +45,14 @@ if [ ! -f genesis.json ] || [ ! -f .env ]; then
   exit 1
 fi
 
+# The reset rewinds priv_validator_state.json and drops tmkms consensus state,
+# the double-sign guards of a validator. Only ever do that to the dev chain,
+# never to a real deployment that DEVNET_DIR points to by mistake.
+if ! grep -Eq '"chain_id": *"dev"' genesis.json; then
+  echo "❌ /devnet/genesis.json is not chain 'dev': DEVNET_DIR must be the gno-validator-tools devnet" >&2
+  exit 1
+fi
+
 # DOCKER_USER / GNO_IMAGE here come from the devnet .env (env_file), while
 # the validators' user/image were interpolated by compose from its --env-file
 # (COMPOSE_*). If compose was started without the devnet .env it silently

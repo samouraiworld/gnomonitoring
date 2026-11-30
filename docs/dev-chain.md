@@ -17,7 +17,12 @@ tx-indexer and gnoweb. This repository keeps only the gnomonitoring side:
 The devnet is found through `DEVNET_DIR`, by default
 `../gno-validator-tools/devnet` (a gno-validator-tools clone next to this
 one). What gnomonitoring relies on there is listed in the devnet README,
-section "Used by gnomonitoring".
+section "Used by gnomonitoring"; it needs gno-validator-tools main at
+`098b645` or later (`make dev-up` refuses an older devnet).
+
+The shell examples below use `$DEVNET_DIR`; set it once in your shell
+(`export DEVNET_DIR=../gno-validator-tools/devnet`), since the Makefile cannot
+export it to your terminal.
 
 ## One-time setup
 
@@ -34,6 +39,10 @@ cp backend/config_dev_chain.yaml.template backend/config_dev_chain.yaml
 
 Nothing generated is committed in either repository: keys, genesis, `.env`
 and the `.gnokey-dev/` keybase stay in the devnet directory, gitignored.
+
+A checkout that ran the former in-repo devnet still holds its generated files
+in `gnoland-test/` (keys included, owned by the container user). It is
+gitignored; delete it once you use this stack (`rm -rf gnoland-test`).
 
 To use another devnet checkout, pass `DEVNET_DIR` to every command:
 `make dev-up DEVNET_DIR=/path/to/gno-validator-tools/devnet`.
@@ -83,9 +92,11 @@ fall back to `1000:1000` / `gno-validator:local`, so `chain-reset` refuses to
 start on a mismatch.
 
 ```bash
-D=../gno-validator-tools/devnet   # or export DEVNET_DIR and use it here
-docker compose -f compose_dev_chain.yml --env-file .env --env-file $D/.env --profile phase2 down --remove-orphans
-docker compose -f compose_dev_chain.yml --env-file .env --env-file $D/.env up -d --build
+# DEVNET_DIR must be exported: compose reads it for the bind mounts and
+# env_file, the --env-file flag only feeds interpolation.
+export DEVNET_DIR=../gno-validator-tools/devnet
+docker compose -f compose_dev_chain.yml --env-file .env --env-file "$DEVNET_DIR/.env" --profile phase2 down --remove-orphans
+docker compose -f compose_dev_chain.yml --env-file .env --env-file "$DEVNET_DIR/.env" up -d --build
 ```
 
 | Stack state before `up -d`               | Result                                                        |

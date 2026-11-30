@@ -12,9 +12,14 @@
 # Prerequisites and gno versions per scenario: docs/dev-chain.md.
 
 DEVNET_DIR ?= ../gno-validator-tools/devnet
+ifeq ($(strip $(DEVNET_DIR)),)
+override DEVNET_DIR := ../gno-validator-tools/devnet
+endif
 # Absolute, so the scripts (which cd into it) and compose (which resolves
-# relative paths against this directory) see the same devnet.
+# relative paths against this directory) see the same devnet. The original
+# command-line value is dropped from what sub-makes inherit.
 override DEVNET_DIR := $(abspath $(DEVNET_DIR))
+MAKEOVERRIDES := $(filter-out DEVNET_DIR=%,$(MAKEOVERRIDES))
 export DEVNET_DIR
 
 # Both env files are needed: compose interpolates ${POSTGRES_PASSWORD} (this
@@ -33,13 +38,15 @@ help:
 	@echo "Self-asserting scenarios (fresh chain: 'make dev-up' first; versions in docs/dev-chain.md):"
 	@echo "  make scenario-govdao-dead-chain  - a 2nd chain with hanging RPCs must not delay dev's GovDAO notice (gno < v1.8.0)"
 	@echo "  make scenario-halt               - GovDAO-voted chain halt: scheduled, reminders, resumed (gno >= v1.8.0)"
-	@echo "Devnet scenarios (scenario1..5, scenario-mute): make -C \$$DEVNET_DIR help"
+	@echo "Devnet scenarios (scenario1..5, scenario-mute): make -C $(DEVNET_DIR) help"
 
 check-dev-env:
 	@test -f "$(DEVNET_DIR)/docker-compose.yml" || { \
 		echo "❌ $(DEVNET_DIR) is not a devnet directory: clone gno-validator-tools next to this repository, or set DEVNET_DIR"; exit 1; }
 	@test -f "$(DEVNET_DIR)/.env" && test -f "$(DEVNET_DIR)/genesis.json" || { \
 		echo "❌ $(DEVNET_DIR)/.env or genesis.json missing: run 'make full-reinit' there first"; exit 1; }
+	@grep -q '^scenario1-propose:' "$(DEVNET_DIR)/Makefile" && grep -q 'signer-mode' "$(DEVNET_DIR)/Makefile" || { \
+		echo "❌ $(DEVNET_DIR) predates the gnomonitoring contract: update gno-validator-tools to main (098b645 or later)"; exit 1; }
 	@test -f .env || { echo "❌ .env missing: copy it from .env.example"; exit 1; }
 	@test -f backend/config_dev_chain.yaml || { \
 		echo "❌ backend/config_dev_chain.yaml missing: copy it from backend/config_dev_chain.yaml.template"; exit 1; }
@@ -54,8 +61,10 @@ dev-up: check-dev-env
 	$(DEV_COMPOSE) --profile phase2 down --remove-orphans
 	$(DEV_COMPOSE) up -d --build
 
+# By project name only: works even when the devnet .env is gone (its
+# 'make clean-all') and still removes every container of the project.
 dev-down:
-	$(DEV_COMPOSE) --profile phase2 down --remove-orphans
+	docker compose -p gnoland-test down --remove-orphans
 
 dev-logs:
 	docker logs -f gnomonitoring-backend
