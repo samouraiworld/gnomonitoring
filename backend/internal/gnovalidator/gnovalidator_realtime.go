@@ -394,8 +394,8 @@ func CollectParticipation(ctx context.Context, db *gorm.DB, chainID string, clie
 			setChainSynced(chainID, true)
 
 			if !follower.syncTo(db, client, chainID, latest, getValsetVotingPower(chainID)) {
-				// A block could not be fetched: wait before the next pass
-				// retries it, so a lagging endpoint has time to serve it.
+				// A block could not be fetched or saved: wait before the next
+				// pass retries it, so a lagging endpoint has time to serve it.
 				select {
 				case <-ctx.Done():
 					return
@@ -440,8 +440,8 @@ func (f *headFollower) skipTo(next int64) {
 }
 
 // syncTo fetches and saves the heights next..latest in order. It stops at the
-// first height that cannot be fetched and returns false; the next call
-// retries from that height. After headFollowerMaxFailedPasses failed calls on
+// first height that cannot be fetched or saved and returns false; the next
+// call retries from that height. After headFollowerMaxFailedPasses failed calls on
 // the same height, that height is given up and left to ReconcileGaps, so one
 // block that no endpoint serves cannot stop the realtime loop.
 func (f *headFollower) syncTo(db *gorm.DB, client chainquery.Client, chainID string, latest int64, votingPower map[string]int64) bool {
@@ -466,7 +466,12 @@ func (f *headFollower) syncTo(db *gorm.DB, client chainquery.Client, chainID str
 
 		participating := fb.participation(votingPower)
 		if err := SaveParticipation(db, chainID, h, participating, GetMonikerMap(chainID), fb.Time); err != nil {
-			log.Printf("[monitor][%s] failed to save participation at height %d: %v", chainID, h, err)
+			// Not counted toward headFollowerMaxFailedPasses: while the
+			// database is down nothing can be saved, and skipping heights
+			// would only leave more holes. The large-gap backfill still
+			// bounds how long the loop waits here.
+			log.Printf("[monitor][%s] failed to save participation at height %d, retrying on the next pass: %v", chainID, h, err)
+			return false
 		}
 	}
 	return true

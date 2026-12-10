@@ -382,9 +382,9 @@ Entries are ordered newest-first within each section.
   kept the last processed height as its start, so the next pass fetched and
   saved the head block again: about two `block` RPC calls per block (~35 per
   minute on gnoland-1, ~17.7 after this fix). The loop now keeps the first
-  height not yet saved. A height whose fetch fails
-  is no longer skipped: the next pass retries it, and only after 3 failed
-  passes in a row does the loop leave it to the hourly gap repair. A new test
+  height not yet saved. A height whose fetch or save fails is no longer
+  skipped: the next pass retries it. Only after 3 failed fetch passes in a
+  row does the loop leave that height to the hourly gap repair. A new test
   helper counts the fake RPC calls per method.
 
 - **GovDAO info notices follow the webhook's chain** — `SendInfoGovdao` (proposal

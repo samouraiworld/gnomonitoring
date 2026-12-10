@@ -298,3 +298,33 @@ func TestHeadFollower_SkipToAfterBackfill(t *testing.T) {
 		t.Errorf("height 701: %d block calls, want 1", n)
 	}
 }
+
+func TestHeadFollower_SaveErrorRetriesTheHeight(t *testing.T) {
+	f := newHeadFollowerFixture(t, "headfollower-saveerror")
+	follower := newHeadFollower(100)
+	if !f.pass(follower, 101) {
+		t.Fatal("first pass failed")
+	}
+
+	// The database rejects writes (table gone) for more passes than the
+	// fetch-failure limit: the head must not be given up.
+	if err := f.db.Exec(`ALTER TABLE daily_participations RENAME TO daily_participations_off`).Error; err != nil {
+		t.Fatalf("rename table: %v", err)
+	}
+	for i := 0; i < headFollowerMaxFailedPasses+2; i++ {
+		if f.pass(follower, 102) {
+			t.Fatalf("pass %d with the table gone: want false", i)
+		}
+		if follower.next != 102 {
+			t.Fatalf("pass %d: next = %d, want 102 (an unsaved height is not passed)", i, follower.next)
+		}
+	}
+	if err := f.db.Exec(`ALTER TABLE daily_participations_off RENAME TO daily_participations`).Error; err != nil {
+		t.Fatalf("restore table: %v", err)
+	}
+
+	if !f.pass(follower, 102) {
+		t.Fatal("pass after the database is back: want true")
+	}
+	f.assertSavedOnce(100, 102)
+}
