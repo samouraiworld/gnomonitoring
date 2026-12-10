@@ -3,6 +3,7 @@ package gnovalidator
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
@@ -129,6 +130,12 @@ func LoadThresholds(db *gorm.DB) {
 		RealmUsageDetailRetentionDays:    database.GetAdminConfigInt(db, "realm_usage_retention_detail_days", defaultRealmUsageDetailRetentionDays),
 		RealmUsageDailyRetentionDays:     database.GetAdminConfigInt(db, "realm_usage_retention_daily_days", defaultRealmUsageDailyRetentionDays),
 	}
+	enabledChains, err := database.GetRealmUsageEnabledChains(db)
+	if err != nil {
+		log.Printf("[thresholds] realm usage flags not read, realm usage stays off: %v", err)
+		enabledChains = map[string]bool{}
+	}
+	realmUsageEnabledChains.Store(&enabledChains)
 	activeThresholds = sanitizeRealmUsageRetention(sanitizeBFTThresholds(sanitizeLatencyThresholds(loaded)))
 	log.Printf("[thresholds] loaded: warning=%d critical=%d resend_critical=%dh resend_warning=%dh stagnation_first=%ds stagnation_repeat=%dmin",
 		activeThresholds.WarningThreshold,
@@ -138,6 +145,18 @@ func LoadThresholds(db *gorm.DB) {
 		activeThresholds.StagnationFirstAlertSeconds,
 		activeThresholds.StagnationRepeatMinutes,
 	)
+}
+
+// realmUsageEnabledChains holds the chains whose admin flag
+// realm_usage_enabled.<chain_id> is on (default off), loaded with the
+// thresholds. Kept out of Thresholds so that struct stays comparable. The
+// map is never changed after it is stored.
+var realmUsageEnabledChains atomic.Pointer[map[string]bool]
+
+// realmUsageEnabled reports whether the realm usage flag of chainID is on.
+func realmUsageEnabled(chainID string) bool {
+	m := realmUsageEnabledChains.Load()
+	return m != nil && (*m)[chainID]
 }
 
 // GetThresholds returns a snapshot of the current threshold values.

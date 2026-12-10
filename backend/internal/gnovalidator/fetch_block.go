@@ -3,6 +3,7 @@ package gnovalidator
 import (
 	"time"
 
+	bfttypes "github.com/gnolang/gno/tm2/pkg/bft/types"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/chainquery"
 )
 
@@ -22,6 +23,9 @@ type fetchedBlock struct {
 	ProposerAddr string
 	HasTx        bool
 	Time         time.Time
+	// Txs are the raw transactions of the block, kept for realm usage so
+	// that it needs no second block call.
+	Txs []bfttypes.Tx
 }
 
 // fetchBlockParticipation fetches block h from client and extracts the data
@@ -41,6 +45,7 @@ func fetchBlockParticipation(client chainquery.Client, h int64) (fetchedBlock, b
 				ProposerAddr:   block.Block.Header.ProposerAddress.String(),
 				HasTx:          len(block.Block.Data.Txs) > 0,
 				Time:           block.Block.Header.Time,
+				Txs:            block.Block.Data.Txs,
 			}
 			for _, precommit := range commit.Precommits {
 				if precommit == nil {

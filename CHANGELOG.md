@@ -187,6 +187,25 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Realm usage collection, off by default** — the block path now feeds
+  realm usage for a chain whose admin config key
+  `realm_usage_enabled.<chain_id>` is `true` (set through `PUT
+  /admin/config/thresholds`; no key means off, nothing is seeded). A block
+  with transactions costs one raw `block_results` call, made by a per-chain
+  worker limited to 5 calls per second; the block call is the one
+  participation already makes, a block without transactions costs nothing,
+  and no VM query is made. Participation never waits on realm usage. Counting
+  starts at the first realtime height seen with the flag on (no history
+  import). A height whose `block_results` fails stays `pending` and the hourly
+  gap repair retries it within the raw window (one `block` and one
+  `block_results` call each). Two new tables: `realm_usage_chains` (enable
+  and disable heights) and `realm_usage_days` (per chain and day: the queue of
+  days to roll up again, pending heights, partial, sealed and complete). The
+  hourly rollup now rebuilds only queued days; the prune seals days before the
+  raw cutoff and marks partial the days of pending heights it drops. The admin
+  "purge all chain data" action also deletes the two tables' rows and the
+  chain's flag. With the flag off nothing changes: no RPC call, no write.
+
 - **Realm usage storage (internal, nothing writes yet)** — seven new tables,
   created by `AutoMigrate` on startup, each led by `chain_id`: raw rows
   `realm_msgs` (one per message), `realm_storage_events` (storage change per

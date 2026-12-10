@@ -46,7 +46,7 @@ type Observer func(ev Event, endpoint string, err error)
 type Dialer func(endpoint string) (rpcclient.Client, error)
 
 func defaultDialer(endpoint string) (rpcclient.Client, error) {
-	return rpcclient.NewHTTPClient(endpoint)
+	return dialHTTP(endpoint)
 }
 
 // Option configures a Client at construction time.

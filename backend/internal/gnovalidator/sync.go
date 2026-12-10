@@ -173,6 +173,7 @@ func BackfillRange(db *gorm.DB, client chainquery.Client, chainID string, from, 
 				log.Printf("[monitor][%s] backfill: giving up on block %d after retries", chainID, h)
 				continue
 			}
+			observeRealmUsage(chainID, h, fb, false)
 			participating := fb.participation(votingPower)
 			for valAddr, moniker := range monikerMap {
 				participated := participating[valAddr] // false if not found
@@ -267,6 +268,7 @@ func runBackfillWorkers(db *gorm.DB, client chainquery.Client, chainID string, m
 					outs <- out{Err: errBlockFetchFailed}
 					continue
 				}
+				observeRealmUsage(chainID, j.H, fb, false)
 				participating := fb.participation(votingPower)
 
 				rows := make([]dpRow, 0, len(monikerMap))

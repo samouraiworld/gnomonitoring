@@ -5,6 +5,7 @@ package chainquery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	rpcclient "github.com/gnolang/gno/tm2/pkg/bft/rpc/client"
@@ -15,7 +16,14 @@ import (
 var (
 	ErrMissingRPCClient   = errors.New("missing RPCClient")
 	ErrInvalidBlockHeight = errors.New("invalid block height provided")
+	ErrRawUnsupported     = errors.New("RPCClient cannot return raw block_results")
 )
+
+// rawBlockResulter is implemented by the RPC pool (rpcpool.Client): it returns
+// the raw JSON result of /block_results, events left undecoded.
+type rawBlockResulter interface {
+	BlockResultsRaw(ctx context.Context, height int64) (json.RawMessage, error)
+}
 
 // Client uses the existing RPC pool without a signer or key store.
 type Client struct {
@@ -67,4 +75,24 @@ func (c *Client) LatestBlockHeight() (int64, error) {
 		return 0, fmt.Errorf("block number query failed: %w", err)
 	}
 	return status.SyncInfo.LatestBlockHeight, nil
+}
+
+// BlockResultsRaw returns the raw JSON result of /block_results at height.
+// The RPC client must implement BlockResultsRaw (the RPC pool does).
+func (c *Client) BlockResultsRaw(height int64) (json.RawMessage, error) {
+	if c.RPCClient == nil {
+		return nil, ErrMissingRPCClient
+	}
+	if height <= 0 {
+		return nil, ErrInvalidBlockHeight
+	}
+	raw, ok := c.RPCClient.(rawBlockResulter)
+	if !ok {
+		return nil, ErrRawUnsupported
+	}
+	res, err := raw.BlockResultsRaw(context.Background(), height)
+	if err != nil {
+		return nil, fmt.Errorf("block_results query failed: %w", err)
+	}
+	return res, nil
 }

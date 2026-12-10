@@ -3,7 +3,8 @@
 # chain_id scoping" rule: every query against daily_participations,
 # alert_logs, addr_monikers, telegram_validator_subs or a realm usage table
 # (realm_msgs, realm_storage_events, realm_usage_blocks, realm_usage_daily,
-# realm_callers_daily, realm_func_daily, realm_packages) must be scoped by
+# realm_callers_daily, realm_func_daily, realm_packages, realm_usage_days,
+# realm_usage_chains) must be scoped by
 # chain_id, or it silently leaks/aggregates data across chains.
 #
 # For each function touched by the diff, if it mentions one of those tables
@@ -14,7 +15,7 @@
 set -euo pipefail
 
 BASE="${BASE_SHA:-$(git merge-base origin/main HEAD)}"
-TABLES='daily_participations|alert_logs|addr_monikers|telegram_validator_subs|realm_msgs|realm_storage_events|realm_usage_blocks|realm_usage_daily|realm_callers_daily|realm_func_daily|realm_packages'
+TABLES='daily_participations|alert_logs|addr_monikers|telegram_validator_subs|realm_msgs|realm_storage_events|realm_usage_blocks|realm_usage_daily|realm_callers_daily|realm_func_daily|realm_packages|realm_usage_days|realm_usage_chains'
 
 violations=0
 

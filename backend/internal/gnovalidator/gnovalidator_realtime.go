@@ -482,6 +482,8 @@ func (f *headFollower) syncTo(db *gorm.DB, client chainquery.Client, chainID str
 			log.Printf("[monitor][%s] failed to save participation at height %d, retrying on the next pass: %v", chainID, h, err)
 			return false
 		}
+		// After the save: realm usage never delays or changes participation.
+		observeRealmUsage(chainID, h, fb, true)
 	}
 	return true
 }
@@ -602,17 +604,18 @@ func ReconcileGaps(ctx context.Context, db *gorm.DB, chainID string, client chai
 	reconcileOnce := func() {
 		since := time.Now().UTC().AddDate(0, 0, -lookbackDays)
 		missing, err := database.FindMissingHeights(db, chainID, since)
-		if err != nil {
+		switch {
+		case err != nil:
 			log.Printf("[monitor][%s] reconcile: FindMissingHeights error: %v", chainID, err)
-			return
+		case len(missing) > 0:
+			log.Printf("[monitor][%s] reconcile: found %d missing heights, backfilling", chainID, len(missing))
+			if err := BackfillHeights(db, client, chainID, missing, GetMonikerMap(chainID)); err != nil {
+				log.Printf("[monitor][%s] reconcile: backfill error: %v", chainID, err)
+			}
 		}
-		if len(missing) == 0 {
-			return
-		}
-		log.Printf("[monitor][%s] reconcile: found %d missing heights, backfilling", chainID, len(missing))
-		if err := BackfillHeights(db, client, chainID, missing, GetMonikerMap(chainID)); err != nil {
-			log.Printf("[monitor][%s] reconcile: backfill error: %v", chainID, err)
-		}
+		// Realm usage heights left pending (block_results failed, queue
+		// full, restart), within the raw window.
+		repairRealmUsagePending(ctx, chainID)
 	}
 
 	go func() {
@@ -1040,6 +1043,7 @@ func StartValidatorMonitoring(ctx context.Context, db *gorm.DB, chainID string, 
 	}
 
 	WatchNewValidators(ctx, db, chainID, client, chainCfg, t.NewValidatorScan())
+	StartRealmUsage(ctx, db, chainID, client)
 	CollectParticipation(ctx, db, chainID, client)
 	WatchValidatorAlerts(ctx, db, chainID, t.AlertCheckInterval())
 	WatchLatencyAlerts(ctx, db, chainID)

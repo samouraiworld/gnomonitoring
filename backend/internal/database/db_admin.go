@@ -344,11 +344,18 @@ func PurgeChainAllData(db *gorm.DB, chainID string) error {
 		&RealmCallerDaily{},
 		&RealmFuncDaily{},
 		&RealmPackage{},
+		&RealmUsageDay{},
+		&RealmUsageChain{},
 	} {
 		if err := tx.Where("chain_id = ?", chainID).Delete(model).Error; err != nil {
 			tx.Rollback()
 			return fmt.Errorf("PurgeChainAllData %T: %w", model, err)
 		}
+	}
+	// A chain added again under the same id starts with realm usage off.
+	if err := tx.Where("key = ?", RealmUsageEnabledKey(chainID)).Delete(&AdminConfig{}).Error; err != nil {
+		tx.Rollback()
+		return fmt.Errorf("PurgeChainAllData realm usage flag: %w", err)
 	}
 	return tx.Commit().Error
 }

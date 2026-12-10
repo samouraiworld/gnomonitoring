@@ -151,10 +151,59 @@ type RealmPackage struct {
 
 func (RealmPackage) TableName() string { return "realm_packages" }
 
+// RealmUsageDay is the state of one UTC day of realm usage for one chain:
+// whether its daily rows must be rebuilt, and whether they cover every block
+// of the day. A row exists for every day with a block with transactions, and
+// for every day marked partial.
+type RealmUsageDay struct {
+	ChainID string    `gorm:"column:chain_id;primaryKey"`
+	Day     time.Time `gorm:"column:day;primaryKey;type:date"`
+	// NeedsRollup is the queue of days to recompute: set when a block of the
+	// day is stored or marked pending, cleared by the rollup of the day.
+	NeedsRollup bool `gorm:"column:needs_rollup;not null;default:false"`
+	// Partial is set when some block of the day was never counted: realm
+	// usage was off for part of the day, a pending height was pruned before
+	// it could be fetched, a block came too late for its day, or a block was
+	// older than the raw window. It is never cleared.
+	Partial bool `gorm:"column:partial;not null;default:false"`
+	// Sealed is set when the raw rows of the day are pruned: the day is
+	// never rebuilt again, even if the raw retention is raised later.
+	Sealed bool `gorm:"column:sealed;not null;default:false"`
+	// PendingHeights counts the heights of the day still pending at the last
+	// rollup.
+	PendingHeights int64 `gorm:"column:pending_heights;not null;default:0"`
+	// Complete is true when the daily rows count every block of the day: set
+	// by the rollup (not partial, no pending height), cleared by any change
+	// to the day.
+	Complete   bool       `gorm:"column:complete;not null;default:false"`
+	RolledUpAt *time.Time `gorm:"column:rolled_up_at"`
+}
+
+func (RealmUsageDay) TableName() string { return "realm_usage_days" }
+
+// RealmUsageChain records when realm usage was enabled for a chain (decision
+// D2: counting starts at the enable height, no history import).
+type RealmUsageChain struct {
+	ChainID string `gorm:"column:chain_id;primaryKey"`
+	// FirstEnabledAt is when realm usage was first enabled: no day before it
+	// is covered.
+	FirstEnabledAt time.Time `gorm:"column:first_enabled_at;not null"`
+	// EnabledHeight is the first height counted since the last enable.
+	EnabledHeight int64     `gorm:"column:enabled_height;not null"`
+	EnabledAt     time.Time `gorm:"column:enabled_at;not null"`
+	// DisabledHeight (the first height not counted) and DisabledAt are set
+	// while realm usage is off.
+	DisabledHeight *int64     `gorm:"column:disabled_height"`
+	DisabledAt     *time.Time `gorm:"column:disabled_at"`
+}
+
+func (RealmUsageChain) TableName() string { return "realm_usage_chains" }
+
 // realmUsageModels lists the realm usage tables for AutoMigrate.
 func realmUsageModels() []any {
 	return []any{
 		&RealmMsg{}, &RealmStorageEvent{}, &RealmUsageBlock{},
 		&RealmUsageDaily{}, &RealmCallerDaily{}, &RealmFuncDaily{}, &RealmPackage{},
+		&RealmUsageDay{}, &RealmUsageChain{},
 	}
 }

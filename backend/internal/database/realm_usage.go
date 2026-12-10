@@ -84,13 +84,21 @@ type RealmUsageRecords struct {
 
 // MarkRealmUsageBlockPending records a height with transactions whose
 // records are not stored yet. A height already recorded, pending or done,
-// is left unchanged.
+// is left unchanged. A new pending height queues its day for a rollup, which
+// counts it in the day's pending heights.
 func MarkRealmUsageBlockPending(db *gorm.DB, chainID string, height int64, blockTime time.Time) error {
 	if chainID == "" || height <= 0 || !validRealmBlockTime(blockTime) {
 		return fmt.Errorf("MarkRealmUsageBlockPending: invalid chain %q, height %d or block time %s", chainID, height, blockTime)
 	}
 	row := RealmUsageBlock{ChainID: chainID, Height: height, BlockTime: blockTime.UTC(), Status: RealmUsageBlockPending}
-	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		return touchRealmUsageDay(tx, chainID, row.BlockTime)
+	})
+	if err != nil {
 		return fmt.Errorf("MarkRealmUsageBlockPending(%s, %d): %w", chainID, height, err)
 	}
 	return nil
@@ -160,7 +168,9 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 			chainID, height, blockTime, RealmUsageBlockDone).Error; err != nil {
 			return fmt.Errorf("upsert realm_usage_blocks: %w", err)
 		}
-		return nil
+		// Last, so the day row stays locked only briefly: a rollup of the
+		// same day waits on it at most this long.
+		return touchRealmUsageDay(tx, chainID, blockTime)
 	})
 	if err != nil {
 		return fmt.Errorf("StoreRealmUsageBlock(%s, %d): %w", chainID, height, err)
@@ -305,6 +315,19 @@ var rollupRealmUsageDailyQuery = `
 	  GROUP BY pkg_path
 	) s ON s.pkg_path = m.pkg_path`
 
+const rollupRealmUsageDayStateQuery = `
+	WITH p AS (
+	  SELECT COUNT(*) AS n FROM realm_usage_blocks
+	  WHERE chain_id = @chain AND status = @pending AND block_time >= @start AND block_time < @end
+	)
+	UPDATE realm_usage_days SET
+	  needs_rollup = false,
+	  pending_heights = p.n,
+	  complete = NOT partial AND p.n = 0,
+	  rolled_up_at = now()
+	FROM p
+	WHERE chain_id = @chain AND day = CAST(@day AS date)`
+
 const rollupRealmCallersDailyQuery = `
 	INSERT INTO realm_callers_daily (chain_id, day, pkg_path, caller, calls)
 	SELECT @chain, CAST(@day AS date), pkg_path, caller, COUNT(*)
@@ -322,15 +345,18 @@ const rollupRealmFuncDailyQuery = `
 	GROUP BY pkg_path, func`
 
 // RollupRealmUsage recomputes, for one chain, the realm_usage_daily,
-// realm_callers_daily and realm_func_daily rows of every UTC day from
-// RealmUsageRawCutoff (today minus rawDays) to today that has a stored block
-// in realm_usage_blocks.
+// realm_callers_daily and realm_func_daily rows of every UTC day queued in
+// realm_usage_days (needs_rollup: a block of the day was stored or marked
+// pending since its last rollup), from RealmUsageRawCutoff (today minus
+// rawDays) to today. The rollup of a day also records its pending heights
+// and whether it is complete, and takes it off the queue.
 //
 // PruneRealmUsage deletes raw rows by whole UTC days before that same cutoff,
-// realm_usage_blocks first, so every day the rollup rebuilds still has all
-// its raw rows, and a day before the cutoff is never rebuilt: its daily rows
-// stay as they were, even if a late block of that day is stored. A block
-// stored late for a day inside the window is rolled up.
+// realm_usage_blocks first, and seals those days, so every day the rollup
+// rebuilds still has all its raw rows, and a day before the cutoff is never
+// rebuilt: its daily rows stay as they were, even if a late block of that
+// day is stored (the day is then partial). A block stored late for a day
+// inside the window is rolled up.
 //
 // Days go newest first and a failing day does not stop the others; the
 // errors are joined. Each day is one transaction (delete the day, insert it
@@ -345,11 +371,12 @@ func RollupRealmUsage(db *gorm.DB, chainID string, now time.Time, rawDays int) e
 	today := utcMidnight(now)
 	var days []string
 	if err := db.Raw(`
-		SELECT DISTINCT to_char(block_time AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d
-		FROM realm_usage_blocks
-		WHERE chain_id = ? AND status = ? AND block_time >= ? AND block_time < ?
-		ORDER BY d DESC`,
-		chainID, RealmUsageBlockDone, RealmUsageRawCutoff(now, rawDays), today.AddDate(0, 0, 1)).Scan(&days).Error; err != nil {
+		SELECT to_char(day, 'YYYY-MM-DD') AS d
+		FROM realm_usage_days
+		WHERE chain_id = ? AND needs_rollup AND NOT sealed
+		  AND day >= CAST(? AS date) AND day <= CAST(? AS date)
+		ORDER BY day DESC`,
+		chainID, realmUsageDayOf(RealmUsageRawCutoff(now, rawDays)), realmUsageDayOf(today)).Scan(&days).Error; err != nil {
 		return fmt.Errorf("RollupRealmUsage(%s): list days: %w", chainID, err)
 	}
 	var errs []error
@@ -390,8 +417,9 @@ func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
 		"day":   start.Format("2006-01-02"),
 		"start": start,
 		"end":   start.AddDate(0, 0, 1),
-		"call":  RealmMsgTypeCall,
-		"run":   RealmMsgTypeRun,
+		"call":    RealmMsgTypeCall,
+		"run":     RealmMsgTypeRun,
+		"pending": RealmUsageBlockPending,
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SET LOCAL statement_timeout = '` + realmUsageRollupStatementTimeout + `'`).Error; err != nil {
@@ -423,6 +451,13 @@ func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
 				return err
 			}
 		}
+		// Take the day off the queue. A block stored or marked pending for
+		// this day after the snapshot updated this row: in REPEATABLE READ
+		// this update then fails with a serialization error, the whole
+		// rollup of the day rolls back, and the day stays queued.
+		if err := tx.Exec(rollupRealmUsageDayStateQuery, args).Error; err != nil {
+			return fmt.Errorf("update realm_usage_days: %w", err)
+		}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 }
@@ -449,9 +484,11 @@ type realmUsagePruneTarget struct {
 
 // PruneRealmUsage deletes, for one chain, the realm usage rows past
 // retention, in batches of 10 000 rows. Raw rows go by whole UTC days of
-// block_time (before today's midnight minus RawDays); daily rows go by day
-// (before today minus DetailDays or DailyDays). realm_packages is never
-// pruned.
+// block_time (before today's midnight minus RawDays); daily rows and day
+// states go by day (before today minus DetailDays or DailyDays).
+// realm_packages is never pruned. Before the raw rows go, the days before
+// the raw cutoff are sealed (see sealRealmUsageDays); if that fails, the raw
+// rows are kept.
 // Returns the number of rows deleted.
 func PruneRealmUsage(db *gorm.DB, chainID string, r RealmUsageRetention, now time.Time) (int64, error) {
 	if chainID == "" {
@@ -469,6 +506,11 @@ func PruneRealmUsage(db *gorm.DB, chainID string, r RealmUsageRetention, now tim
 	detailCutoff := today.AddDate(0, 0, -r.DetailDays).Format("2006-01-02")
 	dailyCutoff := today.AddDate(0, 0, -r.DailyDays).Format("2006-01-02")
 
+	// Before the raw rows of a day go, record what they can no longer tell:
+	// a pending height dropped unresolved makes its day partial, and every
+	// day before the cutoff is sealed. If this fails, the raw rows stay.
+	sealErr := sealRealmUsageDays(db, chainID, rawCutoff)
+
 	targets := []struct {
 		realmUsagePruneTarget
 		cutoff any
@@ -482,10 +524,15 @@ func PruneRealmUsage(db *gorm.DB, chainID string, r RealmUsageRetention, now tim
 		{realmUsagePruneTarget{"realm_callers_daily", "chain_id, day, pkg_path, caller", "day"}, detailCutoff},
 		{realmUsagePruneTarget{"realm_func_daily", "chain_id, day, pkg_path, func", "day"}, detailCutoff},
 		{realmUsagePruneTarget{"realm_usage_daily", "chain_id, day, pkg_path", "day"}, dailyCutoff},
+		{realmUsagePruneTarget{"realm_usage_days", "chain_id, day", "day"}, dailyCutoff},
 	}
 	// A failing table does not stop the others.
 	var total int64
 	var errs []error
+	if sealErr != nil {
+		errs = append(errs, fmt.Errorf("PruneRealmUsage(%s): seal days, raw rows kept: %w", chainID, sealErr))
+		targets = targets[3:]
+	}
 	for _, t := range targets {
 		n, err := pruneRealmUsageTable(db, chainID, t.realmUsagePruneTarget, t.cutoff)
 		total += n
@@ -494,6 +541,35 @@ func PruneRealmUsage(db *gorm.DB, chainID string, r RealmUsageRetention, now tim
 		}
 	}
 	return total, errors.Join(errs...)
+}
+
+// sealRealmUsageDays marks partial the days of the pending heights before
+// rawCutoff (the prune drops them unresolved), then seals every day before
+// rawCutoff. A day sealed while still queued never gets that rollup, so it
+// becomes partial too. One transaction.
+func sealRealmUsageDays(db *gorm.DB, chainID string, rawCutoff time.Time) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`
+			INSERT INTO realm_usage_days (chain_id, day, needs_rollup, partial, sealed, pending_heights, complete)
+			SELECT DISTINCT chain_id, CAST(block_time AT TIME ZONE 'UTC' AS date), false, true, false, 0, false
+			FROM realm_usage_blocks
+			WHERE chain_id = ? AND status = ? AND block_time < ?
+			ON CONFLICT (chain_id, day) DO UPDATE SET partial = true, complete = false`,
+			chainID, RealmUsageBlockPending, rawCutoff).Error; err != nil {
+			return fmt.Errorf("mark days of dropped pending heights partial: %w", err)
+		}
+		if err := tx.Exec(`
+			UPDATE realm_usage_days SET
+			  sealed = true,
+			  partial = partial OR needs_rollup,
+			  complete = complete AND NOT needs_rollup,
+			  needs_rollup = false
+			WHERE chain_id = ? AND day < CAST(? AS date) AND NOT sealed`,
+			chainID, realmUsageDayOf(rawCutoff)).Error; err != nil {
+			return fmt.Errorf("seal days: %w", err)
+		}
+		return nil
+	})
 }
 
 func pruneRealmUsageTable(db *gorm.DB, chainID string, t realmUsagePruneTarget, cutoff any) (int64, error) {
