@@ -9,6 +9,18 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Panel dependency and runtime image fixes** — in `panel/`, update
+  `react-router-dom` and `react-router` from 7.18.2 to 7.18.7 (GHSA-2rq8-3rm6-2w8f,
+  GHSA-qhgm-jj2j-75wj and four older react-router advisories) and the
+  build-only `cross-spawn` from 7.0.6 to 7.1.2 (GHSA-ghv9-86vm-4v8m,
+  GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f). In the panel runtime image,
+  upgrade `busybox`, `busybox-binsh` and `ssl_client` from 1.37.0-r31 to
+  1.37.0-r32 for CVE-2026-140044: no `nginx` alpine3.24 image ships the fix
+  yet. The same `apk` line now sets a minimum version of 3.5.10-r0 for
+  `libssl3` and `libcrypto3` and raises the `libxml2` floor to 2.13.9-r5:
+  both already came in through upgrades, and the floors make them explicit.
+  The security gate is unchanged.
+
 - **Go 1.26.11 and Go dependency fixes** — move every Go pin (backend and
   block_exporter `toolchain`, Dockerfiles, rehearsal images, workflows) from
   1.26.10 to 1.26.11 for GO-2026-6859 in `net/http`. In the backend and

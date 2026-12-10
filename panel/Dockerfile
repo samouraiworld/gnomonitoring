@@ -6,7 +6,7 @@ COPY . .
 RUN npm run build
 
 FROM nginx:1.31.8-alpine3.24@sha256:1ef7ca94d7879df82421428ce13bd1eaa412404953859cf7a5b6512c25e67a60 AS serve
-RUN apk add --no-cache --upgrade 'brotli-libs>=1.2.1-r0' 'curl>=8.23.0-r0' 'libcurl>=8.23.0-r0' 'libexpat>=2.11.0-r0' 'libxml2>=2.13.9-r3' 'libxslt>=1.1.43-r4'
+RUN apk add --no-cache --upgrade 'brotli-libs>=1.2.1-r0' 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'curl>=8.23.0-r0' 'libcrypto3>=3.5.10-r0' 'libcurl>=8.23.0-r0' 'libexpat>=2.11.0-r0' 'libssl3>=3.5.10-r0' 'libxml2>=2.13.9-r5' 'libxslt>=1.1.43-r4' 'ssl_client>=1.37.0-r32'
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
