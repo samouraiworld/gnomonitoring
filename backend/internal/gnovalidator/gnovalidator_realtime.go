@@ -160,7 +160,7 @@ func CollectParticipation(ctx context.Context, db *gorm.DB, chainID string, clie
 			}
 		}
 
-		currentHeight := lastStored + 1
+		follower := newHeadFollower(lastStored + 1)
 		for {
 
 			latest, err := client.LatestBlockHeight()
@@ -361,7 +361,7 @@ func CollectParticipation(ctx context.Context, db *gorm.DB, chainID string, clie
 				}
 			}
 
-			if latest <= currentHeight {
+			if follower.caughtUp(latest) {
 				select {
 				case <-ctx.Done():
 					return
@@ -370,21 +370,28 @@ func CollectParticipation(ctx context.Context, db *gorm.DB, chainID string, clie
 				continue
 			}
 			// *** BLOCKING BACKFILL IF LARGE GAP ***
-			if latest-currentHeight > 500 {
+			if latest-follower.next > 500 {
 				setChainSynced(chainID, false)
 				// catch up to latest-200 to leave a buffer
 				// (avoids race with realtime stream afterwards)
 				stop := latest - 200
-				if stop < currentHeight {
+				if stop < follower.next {
 					stop = latest // at worst, catch up everything
 				}
-				log.Printf("[monitor][%s] backfill [%d..%d] (gap=%d)", chainID, currentHeight, stop, latest-currentHeight)
-				if err := BackfillParallel(db, client, chainID, currentHeight, stop, GetMonikerMap(chainID)); err != nil {
+				log.Printf("[monitor][%s] backfill [%d..%d] (gap=%d)", chainID, follower.next, stop, latest-follower.next)
+				if err := BackfillParallel(db, client, chainID, follower.next, stop, GetMonikerMap(chainID)); err != nil {
 					log.Printf("[monitor][%s] backfill error: %v", chainID, err)
-					// if backfill fails, do not block indefinitely
+					// Wait before the next attempt: a backfill that failed on
+					// its writes (database down) would otherwise restart at
+					// once, with hundreds of block calls each time.
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(10 * time.Second):
+					}
 				} else {
 					// jump directly to the end of the backfill
-					currentHeight = stop + 1
+					follower.skipTo(stop + 1)
 					log.Printf("[monitor][%s] backfill complete up to %d, switching to realtime", chainID, stop)
 				}
 				// do not switch to "realtime" while the gap is still large
@@ -392,26 +399,91 @@ func CollectParticipation(ctx context.Context, db *gorm.DB, chainID string, clie
 			}
 			// gap is small — chain is considered synced, alerts may now fire
 			setChainSynced(chainID, true)
-			// log.Println("last block ", latest)
 
-			votingPower := getValsetVotingPower(chainID)
-			for h := currentHeight; h <= latest; h++ {
-				fb, ok := fetchBlockParticipation(client, h)
-				if !ok {
-					log.Printf("[monitor][%s] giving up on block %d after retries", chainID, h)
-					continue
-				}
-
-				participating := fb.participation(votingPower)
-
-				if err := SaveParticipation(db, chainID, h, participating, GetMonikerMap(chainID), fb.Time); err != nil {
-					log.Printf("[monitor][%s] failed to save participation at height %d: %v", chainID, h, err)
+			if !follower.syncTo(db, client, chainID, latest, getValsetVotingPower(chainID)) {
+				// A block could not be fetched or saved: wait before the next
+				// pass retries it, so a lagging endpoint has time to serve it.
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(3 * time.Second):
 				}
 			}
-
-			currentHeight = latest
 		}
 	}()
+}
+
+// headFollowerMaxFailedPasses is how many realtime passes in a row may fail
+// to fetch the same height before the loop moves past it. The height is then
+// left to ReconcileGaps, which repairs holes in the stored history.
+const headFollowerMaxFailedPasses = 3
+
+// headFollower is the realtime loop's position on the chain. next is the
+// first height not yet saved: each height is fetched and saved once in
+// steady state, and a height whose fetch fails is retried on the next pass
+// instead of being skipped.
+type headFollower struct {
+	next         int64
+	failedHeight int64
+	failedPasses int
+}
+
+func newHeadFollower(next int64) *headFollower {
+	return &headFollower{next: next}
+}
+
+// caughtUp reports whether every height up to latest is already saved. It is
+// also true when latest is below the saved heights, for example after the
+// pool fails over to an endpoint a few blocks behind.
+func (f *headFollower) caughtUp(latest int64) bool {
+	return latest < f.next
+}
+
+// skipTo moves the position to next, for heights saved by another path
+// (the parallel backfill).
+func (f *headFollower) skipTo(next int64) {
+	f.next = next
+	f.failedHeight, f.failedPasses = 0, 0
+}
+
+// syncTo fetches and saves the heights next..latest in order. It stops at the
+// first height that cannot be fetched or saved and returns false; the next
+// call retries from that height. After headFollowerMaxFailedPasses failed calls on
+// the same height, that height is given up and left to ReconcileGaps, so one
+// block that no endpoint serves cannot stop the realtime loop.
+func (f *headFollower) syncTo(db *gorm.DB, client chainquery.Client, chainID string, latest int64, votingPower map[string]int64) bool {
+	for ; f.next <= latest; f.next++ {
+		h := f.next
+		fb, ok := fetchBlockParticipation(client, h)
+		if !ok {
+			if f.failedHeight != h {
+				f.failedHeight, f.failedPasses = h, 0
+			}
+			f.failedPasses++
+			if f.failedPasses < headFollowerMaxFailedPasses {
+				log.Printf("[monitor][%s] cannot fetch block %d (pass %d of %d), retrying on the next pass",
+					chainID, h, f.failedPasses, headFollowerMaxFailedPasses)
+				return false
+			}
+			log.Printf("[monitor][%s] giving up on block %d after %d passes; ReconcileGaps will repair it",
+				chainID, h, f.failedPasses)
+			f.failedHeight, f.failedPasses = 0, 0
+			continue
+		}
+		// A successful fetch ends the run of failed passes on h.
+		f.failedHeight, f.failedPasses = 0, 0
+
+		participating := fb.participation(votingPower)
+		if err := SaveParticipation(db, chainID, h, participating, GetMonikerMap(chainID), fb.Time); err != nil {
+			// Not counted toward headFollowerMaxFailedPasses: while the
+			// database is down nothing can be saved, and skipping heights
+			// would only leave more holes. The large-gap backfill still
+			// bounds how long the loop waits here.
+			log.Printf("[monitor][%s] failed to save participation at height %d, retrying on the next pass: %v", chainID, h, err)
+			return false
+		}
+	}
+	return true
 }
 
 func WatchNewValidators(ctx context.Context, db *gorm.DB, chainID string, client chainquery.Client, chainCfg *internal.ChainConfig, refreshInterval time.Duration) {
