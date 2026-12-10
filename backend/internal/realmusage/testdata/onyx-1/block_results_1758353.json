@@ -1,0 +1,103 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "1758353",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": null,
+            "Events": [
+              {
+                "@type": "/tm.Event",
+                "type": "ProposalCreated",
+                "attrs": [
+                  {
+                    "key": "id",
+                    "value": "48"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gov/dao"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "ValidatorRemoved",
+                "attrs": [
+                  {
+                    "key": "op",
+                    "value": "g19zqln3nnwcp4hqlvg7kv08p8ghe2cpk69qn0vs"
+                  },
+                  {
+                    "key": "signingAddr",
+                    "value": "g176kxrmc8yctx37unnpc3wcdxp3ur2vuzqnmurp"
+                  }
+                ],
+                "pkg_path": "gno.land/r/sys/validators/v0"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "3171",
+                "fee_delta": "317100ugnot",
+                "pkg_path": "gno.land/r/gov/dao"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "2562",
+                "fee_delta": "256200ugnot",
+                "pkg_path": "gno.land/r/gov/dao/impl/v0"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "46750",
+                "fee_delta": "4675000ugnot",
+                "pkg_path": "gno.land/r/gov/dao/memberstore/v0"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "1276",
+                "fee_delta": "127600ugnot",
+                "pkg_path": "gno.land/r/sys/validators/v0"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]",
+            "Info": ""
+          },
+          "GasWanted": "500000000",
+          "GasUsed": "64800677"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": [
+          {
+            "Address": "g176kxrmc8yctx37unnpc3wcdxp3ur2vuzqnmurp",
+            "PubKey": {
+              "@type": "/tm.PubKeyEd25519",
+              "value": "nDXieuom+KzK0e30yNYv0ubDmDtAD/PMOriBGBwrMVY="
+            },
+            "Power": "0"
+          }
+        ],
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}

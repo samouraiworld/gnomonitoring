@@ -1,0 +1,597 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "2182738",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": "CgooIjEwMDAwMDAwMDAiIHN0cmluZykKKCIyNDM2NjEzNjMiIHN0cmluZykKCg==",
+            "Events": [
+              {
+                "@type": "/tm.Event",
+                "type": "Approval",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoswap/gns.GNS.0000000"
+                  },
+                  {
+                    "key": "owner",
+                    "value": "g1uzqhpyuus8zwvuaszwfv38f3actnz9ar5tg5ms"
+                  },
+                  {
+                    "key": "spender",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "value",
+                    "value": "1000000000"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "2175",
+                "fee_delta": "217500ugnot",
+                "pkg_path": "gno.land/r/gnoswap/gns"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoswap/gns.GNS.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": ""
+                  },
+                  {
+                    "key": "to",
+                    "value": "g177jkk4xx79uledh9xedqkq4ht4ef9t6amxwjeq"
+                  },
+                  {
+                    "key": "value",
+                    "value": "2896689418"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "MintGNS",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g177jkk4xx79uledh9xedqkq4ht4ef9t6amxwjeq"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": "gno.land/r/gnoswap/emission"
+                  },
+                  {
+                    "key": "mintedBlockTime",
+                    "value": "1796911072"
+                  },
+                  {
+                    "key": "mintedGNSAmount",
+                    "value": "2896689418"
+                  },
+                  {
+                    "key": "accumMintedGNSAmount",
+                    "value": "52413476011919"
+                  },
+                  {
+                    "key": "accumLeftMintGNSAmount",
+                    "value": "847586523988081"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/gns"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoswap/gns.GNS.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g177jkk4xx79uledh9xedqkq4ht4ef9t6amxwjeq"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1q6d4ns7zkr492rgl0pcgf5ajaf2dlz0nnptky3"
+                  },
+                  {
+                    "key": "value",
+                    "value": "1158675768"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoswap/gns.GNS.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g177jkk4xx79uledh9xedqkq4ht4ef9t6amxwjeq"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1kg87wr06tmw7uvlyk4yrj3r2pzmt2j83d47nu7"
+                  },
+                  {
+                    "key": "value",
+                    "value": "579337884"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoswap/gns.GNS.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g177jkk4xx79uledh9xedqkq4ht4ef9t6amxwjeq"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1uv80ae4csts8k6w78prvy8kp7aqe3rtl66k2dq"
+                  },
+                  {
+                    "key": "value",
+                    "value": "579337884"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoswap/gns.GNS.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g177jkk4xx79uledh9xedqkq4ht4ef9t6amxwjeq"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1em9s40nfrwd2aqn9ypjv7d9x9z9c8uk5uxrza9"
+                  },
+                  {
+                    "key": "value",
+                    "value": "579337884"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "MintAndDistributeGns",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": "gno.land/r/gnoswap/router"
+                  },
+                  {
+                    "key": "lastTimestamp",
+                    "value": "1796911072"
+                  },
+                  {
+                    "key": "currentTimestamp",
+                    "value": "1796911072"
+                  },
+                  {
+                    "key": "currentHeight",
+                    "value": "2182738"
+                  },
+                  {
+                    "key": "mintedAmount",
+                    "value": "2896689418"
+                  },
+                  {
+                    "key": "prevLeftAmount",
+                    "value": "2"
+                  },
+                  {
+                    "key": "distributedAmount",
+                    "value": "2896689420"
+                  },
+                  {
+                    "key": "currentLeftAmount",
+                    "value": "0"
+                  },
+                  {
+                    "key": "gnsTotalSupply",
+                    "value": "152413476011919"
+                  },
+                  {
+                    "key": "stakerRewardPerSecond",
+                    "value": "2853881"
+                  },
+                  {
+                    "key": "govStakerRewardPerSecond",
+                    "value": "1426940"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/emission"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g1dexaf6aqkkyr9yfy9d5up69lsn7ra80af34g5v"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "value",
+                    "value": "244027404"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoswap/gns.GNS.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g1uzqhpyuus8zwvuaszwfv38f3actnz9ar5tg5ms"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1dexaf6aqkkyr9yfy9d5up69lsn7ra80af34g5v"
+                  },
+                  {
+                    "key": "value",
+                    "value": "1000000000"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Swap",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": "gno.land/r/gnoswap/router"
+                  },
+                  {
+                    "key": "poolPath",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot:gno.land/r/gnoswap/gns.GNS:3000"
+                  },
+                  {
+                    "key": "zeroForOne",
+                    "value": "false"
+                  },
+                  {
+                    "key": "requestAmount",
+                    "value": "1000000000"
+                  },
+                  {
+                    "key": "sqrtPriceLimitX96",
+                    "value": "1461446703485210103287273052203988822378723970341"
+                  },
+                  {
+                    "key": "recipient",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "token0Amount",
+                    "value": "-244027404"
+                  },
+                  {
+                    "key": "token1Amount",
+                    "value": "1000000000"
+                  },
+                  {
+                    "key": "protocolFee0",
+                    "value": "0"
+                  },
+                  {
+                    "key": "protocolFee1",
+                    "value": "0"
+                  },
+                  {
+                    "key": "sqrtPriceX96",
+                    "value": "160142972675524550368634958221"
+                  },
+                  {
+                    "key": "exactIn",
+                    "value": "true"
+                  },
+                  {
+                    "key": "currentTick",
+                    "value": "14075"
+                  },
+                  {
+                    "key": "liquidity",
+                    "value": "4528624761752823"
+                  },
+                  {
+                    "key": "feeGrowthGlobal0X128",
+                    "value": "113373349837087099817589012723842979"
+                  },
+                  {
+                    "key": "feeGrowthGlobal1X128",
+                    "value": "407037348325245101026426284104658287"
+                  },
+                  {
+                    "key": "balanceToken0",
+                    "value": "6616185843752"
+                  },
+                  {
+                    "key": "balanceToken1",
+                    "value": "29628228392036"
+                  },
+                  {
+                    "key": "tickCumulative",
+                    "value": "100525823976"
+                  },
+                  {
+                    "key": "secondsPerLiquidityCumulativeX128",
+                    "value": "7597186867007260873580173976004"
+                  },
+                  {
+                    "key": "observationTimestamp",
+                    "value": "1796906901"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/pool/v1"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Approval",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot.0000000"
+                  },
+                  {
+                    "key": "owner",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "spender",
+                    "value": "g1r340tuven27z8wq50u8d20eqrsj470082682tp"
+                  },
+                  {
+                    "key": "value",
+                    "value": "366041"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1r340tuven27z8wq50u8d20eqrsj470082682tp"
+                  },
+                  {
+                    "key": "value",
+                    "value": "366041"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "AddToProtocolFee",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": "gno.land/r/gnoswap/router"
+                  },
+                  {
+                    "key": "tokenPath",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot"
+                  },
+                  {
+                    "key": "amount",
+                    "value": "366041"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/protocol_fee/v2"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "SwapRouteFee",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g1uzqhpyuus8zwvuaszwfv38f3actnz9ar5tg5ms"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": ""
+                  },
+                  {
+                    "key": "tokenPath",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot"
+                  },
+                  {
+                    "key": "amount",
+                    "value": "366041"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/router/v2"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp"
+                  },
+                  {
+                    "key": "to",
+                    "value": "g1uzqhpyuus8zwvuaszwfv38f3actnz9ar5tg5ms"
+                  },
+                  {
+                    "key": "value",
+                    "value": "243661363"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "ExactInSwap",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g1uzqhpyuus8zwvuaszwfv38f3actnz9ar5tg5ms"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": ""
+                  },
+                  {
+                    "key": "input",
+                    "value": "gno.land/r/gnoswap/gns.GNS"
+                  },
+                  {
+                    "key": "output",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot"
+                  },
+                  {
+                    "key": "exactAmount",
+                    "value": "1000000000"
+                  },
+                  {
+                    "key": "quote",
+                    "value": "100"
+                  },
+                  {
+                    "key": "resultInputAmount",
+                    "value": "1000000000"
+                  },
+                  {
+                    "key": "resultOutputAmount",
+                    "value": "243661363"
+                  },
+                  {
+                    "key": "referrer",
+                    "value": "g1snc9zq5kxtzpftz6dvdckqpl4rmvvuusd4pnx9"
+                  },
+                  {
+                    "key": "routes[0]",
+                    "value": "gno.land/r/gnoswap/gns.GNS:gno.land/r/gnoland/wugnot.wugnot:3000"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/router/v2"
+              },
+              {
+                "@type": "/tm.StorageUnlockEvent",
+                "bytes_delta": "-7",
+                "fee_refund": "700ugnot",
+                "pkg_path": "gno.land/r/gnoland/wugnot",
+                "refund_withheld": false
+              },
+              {
+                "@type": "/tm.StorageUnlockEvent",
+                "bytes_delta": "-4266",
+                "fee_refund": "426600ugnot",
+                "pkg_path": "gno.land/r/gnoswap/gns",
+                "refund_withheld": false
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "70",
+                "fee_delta": "7000ugnot",
+                "pkg_path": "gno.land/r/gnoswap/protocol_fee"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]\nmsg:1,success:true,log:,events:[]",
+            "Info": "\n"
+          },
+          "GasWanted": "193289663",
+          "GasUsed": "175808694"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": null,
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}

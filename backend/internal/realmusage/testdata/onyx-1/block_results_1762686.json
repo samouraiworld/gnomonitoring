@@ -1,0 +1,102 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "1762686",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": null,
+            "Events": [
+              {
+                "@type": "/tm.Event",
+                "type": "NewToken",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/nym-bobkit001/bricks/v0.BRICK.0000000"
+                  },
+                  {
+                    "key": "name",
+                    "value": "Brick"
+                  },
+                  {
+                    "key": "symbol",
+                    "value": "BRICK"
+                  },
+                  {
+                    "key": "decimals",
+                    "value": "6"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "register",
+                "attrs": [
+                  {
+                    "key": "token_path",
+                    "value": "gno.land/r/nym-bobkit001/bricks/v0.BRICK"
+                  },
+                  {
+                    "key": "pkgpath",
+                    "value": "gno.land/r/nym-bobkit001/bricks/v0"
+                  },
+                  {
+                    "key": "slug",
+                    "value": ""
+                  },
+                  {
+                    "key": "symbol",
+                    "value": "BRICK"
+                  }
+                ],
+                "pkg_path": "gno.land/r/nt/grc20reg/v0"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "2228",
+                "fee_delta": "222800ugnot",
+                "pkg_path": "gno.land/r/nt/grc20reg/v0"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "60789",
+                "fee_delta": "6078900ugnot",
+                "pkg_path": "gno.land/r/nym-bobkit001/bricks/v0"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]",
+            "Info": ""
+          },
+          "GasWanted": "46528726",
+          "GasUsed": "38773968"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": null,
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}

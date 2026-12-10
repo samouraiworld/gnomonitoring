@@ -174,6 +174,18 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Realm usage decoder (internal, not wired yet)** — new package
+  `backend/internal/realmusage` turns a block's raw transactions and the raw
+  JSON of `/block_results` for that height into per-transaction and per-realm
+  usage records: calls per function, callers, gas wanted and used, fees,
+  success or error kind, storage growth and deposit per `pkg_path` from the
+  Storage events, packages added, enabled and rejected. `MsgRun` goes to the
+  pseudo-realm `run`; a multi-message transaction has its gas and fee split
+  evenly between its messages and flagged as estimated (the chain gives gas per
+  transaction only). Message types and event types the decoder does not know
+  are counted and kept, never an error. Pure code: no RPC call, no database
+  write, and nothing calls it yet (realm usage phase P2). Tested on saved
+  gnoland-1 and onyx-1 blocks.
 - **GovDAO-voted chain halt alerts** — each enabled chain's halt params
   (`node:p:halt_height`, `node:p:halt_min_version`, set by a GovDAO proposal
   built with `r/sys/params.NewSetHaltRequest`) are read every 30 seconds. The

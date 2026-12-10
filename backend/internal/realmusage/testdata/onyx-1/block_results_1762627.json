@@ -1,0 +1,83 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "1762627",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": "Cgo=",
+            "Events": [
+              {
+                "@type": "/tm.Event",
+                "type": "Tick",
+                "attrs": [
+                  {
+                    "key": "tick",
+                    "value": "3"
+                  },
+                  {
+                    "key": "price",
+                    "value": "100232391"
+                  }
+                ],
+                "pkg_path": "gno.land/r/g104l2lqxm5t8r57wswljhy9dzy3qw76em7l6e4j/lastcall/v1"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "25261",
+                "fee_delta": "2526100ugnot",
+                "pkg_path": "gno.land/r/g104l2lqxm5t8r57wswljhy9dzy3qw76em7l6e4j/lastcall/v1"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]",
+            "Info": ""
+          },
+          "GasWanted": "50000000",
+          "GasUsed": "26086282"
+        },
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": null,
+            "Events": [
+              {
+                "@type": "/bank.TransferEvent",
+                "from": "g1clg66ctg04upf7tpaww5nmt0ymmuq0evm095h8",
+                "to": "g1ypm5jf6zfdym0r3xh0s470vpf5a65kk9hcnnxn",
+                "coins": "30000000ugnot"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]",
+            "Info": ""
+          },
+          "GasWanted": "3000000",
+          "GasUsed": "934661"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": null,
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}

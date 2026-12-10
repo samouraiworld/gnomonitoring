@@ -1,0 +1,45 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "2158711",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": {
+              "@type": "/std.OutOfGasError"
+            },
+            "Data": null,
+            "Events": null,
+            "Log": "gas used (293931961) exceeds tx's gas wanted (293931929) during operation: CPUCycles; simulate with consensus maximum (3000000000) to get real transaction usage",
+            "Info": ""
+          },
+          "GasWanted": "293931929",
+          "GasUsed": "293931961"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": null,
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}
