@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -307,4 +308,32 @@ func TestRealmUsageDayCompleteness(t *testing.T) {
 	require.True(t, days[d1.Format("2006-01-02")].Complete)
 	require.False(t, days[d1.Format("2006-01-02")].Partial)
 	require.True(t, days[d2.Format("2006-01-02")].Partial)
+}
+
+// TestRealmUsageRollupFailureKeepsDayQueued: a rollup that fails midway (its
+// context ends) leaves the day queued; the next rollup rebuilds it.
+func TestRealmUsageRollupFailureKeepsDayQueued(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	yesterday := utcDay(now).AddDate(0, 0, -1)
+	rec := database.RealmUsageRecords{Msgs: []database.RealmMsg{callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 1, 1)}}
+	participationAt(t, db, "c", 1, yesterday.Add(time.Hour))
+	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 1, yesterday.Add(time.Hour), rec))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.Error(t, database.RollupRealmUsage(db.WithContext(ctx), "c", now, 7))
+	require.True(t, realmDays(t, db, "c")["2026-12-09"].NeedsRollup)
+
+	require.NoError(t, database.RollupRealmUsage(db, "c", now, 7))
+	day := realmDays(t, db, "c")["2026-12-09"]
+	require.False(t, day.NeedsRollup)
+	require.True(t, day.Complete)
+	require.Equal(t, int64(1), dailyByRealm(t, db, "c", yesterday)["gno.land/r/a"].Calls)
+
+	// A later change bumps the generation and queues the day again.
+	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 1, yesterday.Add(time.Hour), rec))
+	day2 := realmDays(t, db, "c")["2026-12-09"]
+	require.True(t, day2.NeedsRollup)
+	require.Greater(t, day2.Generation, day.Generation)
 }

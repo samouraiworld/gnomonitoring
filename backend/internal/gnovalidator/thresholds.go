@@ -154,10 +154,15 @@ func LoadThresholds(db *gorm.DB) {
 // map is never changed after it is stored.
 var realmUsageEnabledChains atomic.Pointer[map[string]bool]
 
-// realmUsageEnabled reports whether the realm usage flag of chainID is on.
-func realmUsageEnabled(chainID string) bool {
+// realmUsageFlag reports whether the realm usage flag of chainID is on, and
+// whether the flags were ever loaded (known is false when every read of
+// them failed since startup).
+func realmUsageFlag(chainID string) (on, known bool) {
 	m := realmUsageEnabledChains.Load()
-	return m != nil && (*m)[chainID]
+	if m == nil {
+		return false, false
+	}
+	return (*m)[chainID], true
 }
 
 // GetThresholds returns a snapshot of the current threshold values.

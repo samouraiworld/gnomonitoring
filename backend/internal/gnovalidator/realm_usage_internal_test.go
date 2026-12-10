@@ -17,6 +17,7 @@ import (
 	"github.com/gnolang/gno/tm2/pkg/std"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/chainquery"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
+	"github.com/samouraiworld/gnomonitoring/backend/internal/rpcpool"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/testoutils"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
@@ -87,8 +88,10 @@ type realmUsageFixture struct {
 
 	mu  sync.Mutex
 	txs map[int64][]bfttypes.Tx
-	// resultsErr makes every block_results call fail.
-	resultsErr error
+	// resultsErr makes every block_results call fail; resultsErrAt makes
+	// the calls for one height fail.
+	resultsErr   error
+	resultsErrAt map[int64]error
 }
 
 func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
@@ -105,6 +108,8 @@ func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
 		chainID: chainID,
 		ts:      time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, time.UTC),
 		txs:     map[int64][]bfttypes.Tx{},
+
+		resultsErrAt: map[int64]error{},
 	}
 	f.fake = &fakeRPCClient{
 		blockFunc: func(height int64) (*ctypes.ResultBlock, error) {
@@ -119,6 +124,9 @@ func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
 			defer f.mu.Unlock()
 			if f.resultsErr != nil {
 				return nil, f.resultsErr
+			}
+			if err := f.resultsErrAt[height]; err != nil {
+				return nil, err
 			}
 			return blockResultsJSON(height, len(f.txs[height])), nil
 		},
@@ -159,6 +167,12 @@ func (f *realmUsageFixture) setResultsErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.resultsErr = err
+}
+
+func (f *realmUsageFixture) setResultsErrAt(h int64, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resultsErrAt[h] = err
 }
 
 // sync runs the realtime loop over from..to.
@@ -561,4 +575,72 @@ func TestRealmUsageRunnerEndToEnd(t *testing.T) {
 	observeRealmUsage(f.chainID, 3, fetchedBlock{Txs: callTxs(t, 1, 1), Time: f.ts}, true)
 	require.Equal(t, 1, f.fake.calls.count("block_results"))
 	require.True(t, errors.Is(ctx.Err(), context.Canceled))
+}
+
+// TestRealmUsageRepairSkipsStuckHeight: a height that fails on every
+// endpoint does not hold back the heights after it, and goes last in the
+// next pass.
+func TestRealmUsageRepairSkipsStuckHeight(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-stuck")
+	setRealmUsageFlag(t, f.chainID, true)
+	for h := int64(30); h <= 32; h++ {
+		f.setTxs(h, callTxs(t, 1, 1))
+	}
+	f.setResultsErr(errFakeRPC)
+	f.sync(30, 32)
+	f.drain()
+
+	f.setResultsErr(nil)
+	f.setResultsErrAt(30, fmt.Errorf("height 30: %w", rpcpool.ErrAllEndpointsFailed))
+	require.Equal(t, 2, f.repair())
+	require.Equal(t, map[int64]string{
+		30: database.RealmUsageBlockPending, 31: database.RealmUsageBlockDone, 32: database.RealmUsageBlockDone,
+	}, f.blockStatus())
+	require.True(t, f.runner.repairFailed[30])
+
+	f.setResultsErrAt(30, nil)
+	require.Equal(t, 1, f.repair())
+	require.Empty(t, f.runner.repairFailed)
+}
+
+// TestRealmUsageRepairStopsOnOutage: heights failing on every endpoint in a
+// row end the pass after realmUsageRepairOutageStreak calls.
+func TestRealmUsageRepairStopsOnOutage(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-outage")
+	setRealmUsageFlag(t, f.chainID, true)
+	for h := int64(40); h <= 45; h++ {
+		f.setTxs(h, callTxs(t, 1, 1))
+	}
+	f.setResultsErr(errFakeRPC)
+	f.sync(40, 45)
+	f.drain()
+
+	f.setResultsErr(fmt.Errorf("down: %w", rpcpool.ErrAllEndpointsFailed))
+	before := f.fake.calls.count("block_results")
+	require.Zero(t, f.repair())
+	require.Equal(t, realmUsageRepairOutageStreak, f.fake.calls.count("block_results")-before)
+}
+
+// TestRealmUsageFlagsUnknownKeepState: when the flags were never loaded (the
+// startup read failed), the runner keeps the recorded enable state: no
+// disable is recorded and blocks are still counted.
+func TestRealmUsageFlagsUnknownKeepState(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-unknown")
+	setRealmUsageFlag(t, f.chainID, true)
+	f.setTxs(50, callTxs(t, 1, 1))
+	f.sync(50, 50)
+	f.drain()
+
+	prev := realmUsageEnabledChains.Load()
+	realmUsageEnabledChains.Store(nil)
+	t.Cleanup(func() { realmUsageEnabledChains.Store(prev) })
+	f.startRunner()
+	f.setTxs(51, callTxs(t, 1, 1))
+	f.sync(51, 51)
+	f.drain()
+
+	require.Equal(t, map[int64]string{50: database.RealmUsageBlockDone, 51: database.RealmUsageBlockDone}, f.blockStatus())
+	st, err := database.GetRealmUsageChain(f.db, f.chainID)
+	require.NoError(t, err)
+	require.Nil(t, st.DisabledHeight)
 }

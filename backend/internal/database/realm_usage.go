@@ -382,12 +382,16 @@ var rollupRealmUsageDailyQuery = `
 	) s ON s.pkg_path = m.pkg_path`
 
 // rollupRealmUsageDayStateQuery records the state of a day after its
-// rebuild. Complete needs: not partial, not queued again meanwhile, no
+// rebuild, and takes it off the queue unless its generation moved (a change
+// came during the rebuild). Complete needs: not partial, not changed
+// meanwhile, no
 // pending height, the day settled (RealmUsageSettleDelay after its end), and
 // no hole between the lowest and highest participation heights of the day
 // (a height participation never stored was never seen by realm usage
-// either; holes at the day's edges are not detected). A day not settled yet
-// stays queued, so a later rollup decides.
+// either; holes at the day's edges are not detected; checked only once the
+// day is settled). A day not settled yet stays queued, so a later rollup
+// decides. A day whose participation rows were already pruned (participation
+// raw retention shorter than the realm usage one) is never complete.
 const rollupRealmUsageDayStateQuery = `
 	WITH p AS (
 	  SELECT COUNT(*) AS n FROM realm_usage_blocks
@@ -395,12 +399,12 @@ const rollupRealmUsageDayStateQuery = `
 	), g AS (
 	  SELECT COUNT(DISTINCT block_height) = MAX(block_height) - MIN(block_height) + 1 AS gap_free
 	  FROM daily_participations
-	  WHERE chain_id = @chain AND date >= @start AND date < @end
+	  WHERE @settled AND chain_id = @chain AND date >= @start AND date < @end
 	)
 	UPDATE realm_usage_days SET
 	  pending_heights = p.n,
-	  complete = NOT partial AND NOT needs_rollup AND p.n = 0 AND @settled AND COALESCE(g.gap_free, false),
-	  needs_rollup = needs_rollup OR NOT @settled,
+	  complete = NOT partial AND generation = @generation AND p.n = 0 AND @settled AND COALESCE(g.gap_free, false),
+	  needs_rollup = needs_rollup AND (generation <> @generation OR NOT @settled),
 	  rolled_up_at = now()
 	FROM p, g
 	WHERE chain_id = @chain AND day = CAST(@day AS date)`
@@ -496,46 +500,39 @@ const RealmUsageSettleDelay = 2 * time.Hour
 // errRealmUsageDayBusy: another rollup holds the day.
 var errRealmUsageDayBusy = errors.New("day busy in another rollup")
 
-// rollupRealmUsageDay rebuilds one queued day. It claims the day first (a
-// short statement that takes it off the queue), so a block stored for the
-// day meanwhile queues it again instead of failing the rollup; then rebuilds
-// the daily rows in REPEATABLE READ; then records the day's state. If the
-// rebuild fails, the day goes back on the queue.
+// rollupRealmUsageDay rebuilds one queued day. It reads the day's
+// generation, rebuilds the daily rows in REPEATABLE READ, then records the
+// day's state; the day leaves the queue only if its generation did not move
+// meanwhile. A rebuild that fails, stops midway or finds the day busy in
+// another rollup leaves the day queued for the next rollup.
 func rollupRealmUsageDay(db *gorm.DB, chainID string, start, now time.Time) error {
 	end := start.AddDate(0, 0, 1)
-	args := map[string]any{
-		"chain":   chainID,
-		"day":     start.Format("2006-01-02"),
-		"start":   start,
-		"end":     end,
-		"call":    RealmMsgTypeCall,
-		"run":     RealmMsgTypeRun,
-		"pending": RealmUsageBlockPending,
-		"settled": !now.Before(end.Add(RealmUsageSettleDelay)),
+	day := start.Format("2006-01-02")
+	var gens []int64
+	if err := db.Raw(`SELECT generation FROM realm_usage_days
+		WHERE chain_id = ? AND day = CAST(? AS date) AND needs_rollup AND NOT sealed`, chainID, day).
+		Scan(&gens).Error; err != nil {
+		return fmt.Errorf("read generation: %w", err)
 	}
-	claim := db.Exec(`UPDATE realm_usage_days SET needs_rollup = false
-		WHERE chain_id = ? AND day = CAST(? AS date) AND needs_rollup AND NOT sealed`, chainID, args["day"])
-	if claim.Error != nil {
-		return fmt.Errorf("claim: %w", claim.Error)
-	}
-	if claim.RowsAffected == 0 {
+	if len(gens) == 0 {
 		return nil
+	}
+	args := map[string]any{
+		"chain":      chainID,
+		"day":        day,
+		"start":      start,
+		"end":        end,
+		"call":       RealmMsgTypeCall,
+		"run":        RealmMsgTypeRun,
+		"pending":    RealmUsageBlockPending,
+		"settled":    !now.Before(end.Add(RealmUsageSettleDelay)),
+		"generation": gens[0],
 	}
 	err := rebuildRealmUsageDay(db, chainID, args)
 	if errors.Is(err, errRealmUsageDayBusy) {
-		// The rollup holding the day rebuilds it; queue it again in case
-		// that one started before the change that queued it.
-		if requeue := db.Exec(`UPDATE realm_usage_days SET needs_rollup = true WHERE chain_id = ? AND day = CAST(? AS date) AND NOT sealed`,
-			chainID, args["day"]).Error; requeue != nil {
-			return fmt.Errorf("requeue busy day: %w", requeue)
-		}
-		return nil
+		return nil // the rollup holding the day decides; it stays queued if it changed
 	}
 	if err != nil {
-		if requeue := db.Exec(`UPDATE realm_usage_days SET needs_rollup = true WHERE chain_id = ? AND day = CAST(? AS date) AND NOT sealed`,
-			chainID, args["day"]).Error; requeue != nil {
-			err = errors.Join(err, fmt.Errorf("requeue: %w", requeue))
-		}
 		return err
 	}
 	if err := db.Exec(rollupRealmUsageDayStateQuery, args).Error; err != nil {

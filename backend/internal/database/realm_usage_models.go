@@ -165,6 +165,10 @@ type RealmUsageDay struct {
 	// NeedsRollup is the queue of days to recompute: set when a block of the
 	// day is stored or marked pending, cleared by the rollup of the day.
 	NeedsRollup bool `gorm:"column:needs_rollup;not null;default:false"`
+	// Generation counts the changes that queued the day. A rollup clears
+	// NeedsRollup only if no change came during its rebuild, so a rollup
+	// that fails or stops midway leaves the day queued.
+	Generation int64 `gorm:"column:generation;not null;default:0"`
 	// Partial is set when some block of the day was never counted: realm
 	// usage was off for part of the day, a pending height was pruned before
 	// it could be fetched, a block came too late for its day, or a block was

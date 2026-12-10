@@ -58,6 +58,7 @@ func touchRealmUsageDay(tx *gorm.DB, chainID string, blockTime time.Time) error 
 		VALUES (?, CAST(? AS date), true, false, false, 0, false)
 		ON CONFLICT (chain_id, day) DO UPDATE SET
 			needs_rollup = NOT realm_usage_days.sealed,
+			generation = realm_usage_days.generation + 1,
 			partial = realm_usage_days.partial OR realm_usage_days.sealed,
 			complete = false`,
 		chainID, realmUsageDayOf(blockTime)).Error

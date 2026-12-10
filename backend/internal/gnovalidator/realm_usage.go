@@ -57,10 +57,13 @@ const (
 	// realmUsageQueueSize bounds the heights waiting for the worker. A full
 	// queue leaves the height pending, for the repair.
 	realmUsageQueueSize = 512
-	// realmUsageRepairBatch caps the heights one repair pass retries, and
-	// realmUsageRepairMaxFailures the failures in a row that end a pass.
-	realmUsageRepairBatch       = 5000
-	realmUsageRepairMaxFailures = 20
+	// realmUsageRepairBatch caps the heights one repair pass retries,
+	// realmUsageRepairMaxFailures the failures in a row that end a pass, and
+	// realmUsageRepairOutageStreak the heights in a row failing on every
+	// endpoint that end a pass (an outage, not one bad height).
+	realmUsageRepairBatch        = 5000
+	realmUsageRepairMaxFailures  = 20
+	realmUsageRepairOutageStreak = 3
 	// realmUsageRepairFirstDelay is the wait before the first repair pass.
 	realmUsageRepairFirstDelay = time.Minute
 	// realmUsageMaxClockSkew is how far in the future a block time may be.
@@ -115,6 +118,10 @@ type realmUsageRunner struct {
 	// marked holds the days already marked, to write each day once.
 	uncounted map[string]time.Time
 	marked    map[string]bool
+	// repairFailed holds the heights the last repair pass failed on; the
+	// next pass tries them last, so one height that always fails does not
+	// hold back the others. Used by the repair goroutine only.
+	repairFailed map[int64]bool
 	// dropped counts blocks not recorded, for a log line every
 	// realmUsageQueueSize of them.
 	dropped int
@@ -146,7 +153,9 @@ func newRealmUsageRunner(db *gorm.DB, chainID string, client chainquery.Client) 
 		inflight:  map[int64]bool{},
 		uncounted: map[string]time.Time{},
 		marked:    map[string]bool{},
-		done:      make(chan struct{}),
+
+		repairFailed: map[int64]bool{},
+		done:         make(chan struct{}),
 	}
 }
 
@@ -231,7 +240,9 @@ func observeRealmUsage(chainID string, h int64, fb fetchedBlock, live bool) {
 }
 
 func (r *realmUsageRunner) observe(h int64, fb fetchedBlock, live bool) {
-	on := realmUsageEnabled(r.chainID)
+	// Flags never loaded (the startup read failed): keep the state recorded
+	// in the database rather than record a disable.
+	on, known := realmUsageFlag(r.chainID)
 	now := r.now()
 	if fb.Time.After(now.Add(realmUsageMaxClockSkew)) {
 		if on && len(fb.Txs) > 0 {
@@ -239,7 +250,7 @@ func (r *realmUsageRunner) observe(h int64, fb fetchedBlock, live bool) {
 		}
 		return
 	}
-	if live {
+	if live && known {
 		r.syncFlag(on, h, fb.Time)
 	}
 	if len(fb.Txs) == 0 {
@@ -251,7 +262,7 @@ func (r *realmUsageRunner) observe(h int64, fb fetchedBlock, live bool) {
 	if !enabled || h < from {
 		return
 	}
-	if !on {
+	if !on && known {
 		// Recorded as enabled, but the flag is off: the realtime loop has
 		// not recorded the disable yet (this block comes from a backfill).
 		r.noteUncounted(fb.Time)
@@ -382,7 +393,8 @@ func (r *realmUsageRunner) active() bool {
 	r.mu.Lock()
 	enabled := r.enabled
 	r.mu.Unlock()
-	return enabled && realmUsageEnabled(r.chainID)
+	on, known := realmUsageFlag(r.chainID)
+	return enabled && (on || !known)
 }
 
 func (r *realmUsageRunner) intakeLoop(ctx context.Context) {
@@ -594,30 +606,53 @@ func (r *realmUsageRunner) repairPass(ctx context.Context) int {
 		log.Printf("[realmusage][%s] repair: %v", r.chainID, err)
 		return 0
 	}
-	stored, failures := 0, 0
+	// Heights that failed in the last pass go last, in height order.
+	heights := make([]int64, 0, len(pending))
+	var retried []int64
 	for _, p := range pending {
+		if r.repairFailed[p.Height] {
+			retried = append(retried, p.Height)
+		} else {
+			heights = append(heights, p.Height)
+		}
+	}
+	heights = append(heights, retried...)
+	failed := map[int64]bool{}
+	for _, h := range retried {
+		failed[h] = true // kept last until a pass stores it
+	}
+	stored, failures, outage := 0, 0, 0
+	for _, h := range heights {
 		if ctx.Err() != nil || !r.active() {
 			break
 		}
-		if !r.claim(p.Height) {
+		if !r.claim(h) {
 			continue
 		}
-		err := r.processSafe(ctx, p.Height)
-		r.release(p.Height)
+		err := r.processSafe(ctx, h)
+		r.release(h)
 		if err == nil {
-			stored, failures = stored+1, 0
+			stored, failures, outage = stored+1, 0, 0
+			delete(failed, h)
 			continue
 		}
 		if ctx.Err() != nil {
 			break
 		}
+		failed[h] = true
 		failures++
-		if errors.Is(err, rpcpool.ErrAllEndpointsFailed) || failures >= realmUsageRepairMaxFailures {
+		if errors.Is(err, rpcpool.ErrAllEndpointsFailed) {
+			outage++
+		} else {
+			outage = 0
+		}
+		if outage >= realmUsageRepairOutageStreak || failures >= realmUsageRepairMaxFailures {
 			log.Printf("[realmusage][%s] repair stopped after %d failures: %v", r.chainID, failures, err)
 			break
 		}
-		log.Printf("[realmusage][%s] repair: height %d left pending: %v", r.chainID, p.Height, err)
+		log.Printf("[realmusage][%s] repair: height %d left pending: %v", r.chainID, h, err)
 	}
+	r.repairFailed = failed
 	if len(pending) > 0 {
 		log.Printf("[realmusage][%s] repair: %d of %d pending heights stored", r.chainID, stored, len(pending))
 	}
