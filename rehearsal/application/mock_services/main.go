@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -647,30 +648,30 @@ func selfTest() error {
 	if err != nil {
 		return err
 	}
-	status, err := client.Status(context.Background(), nil)
+	status, err := callRPC[*ctypes.ResultStatus](client, "Status")
 	if err != nil || status.SyncInfo.LatestBlockHeight != 110 {
 		return fmt.Errorf("real RPC status decoder: %v", err)
 	}
 	height := int64(109)
-	block, err := client.Block(context.Background(), &height)
+	block, err := callRPC[*ctypes.ResultBlock](client, "Block", &height)
 	if err != nil || block.Block.Header.Height != height || len(block.Block.LastCommit.Precommits) != 3 {
 		return fmt.Errorf("real RPC block decoder: %v", err)
 	}
-	validators, err := client.Validators(context.Background(), &height)
+	validators, err := callRPC[*ctypes.ResultValidators](client, "Validators", &height)
 	if err != nil || len(validators.Validators) != 3 {
 		return fmt.Errorf("real RPC validator decoder: %v", err)
 	}
-	query, err := client.ABCIQuery(context.Background(), "vm/qeval", []byte("gno.land/r/gov/dao.proposals.GetProposal(701).Title()"))
+	query, err := callRPC[*ctypes.ResultABCIQuery](client, "ABCIQuery", "vm/qeval", []byte("gno.land/r/gov/dao.proposals.GetProposal(701).Title()"))
 	if err != nil || string(query.Response.Data) != "(\"Synthetic proposal\" string)" {
 		return fmt.Errorf("real ABCI data decoder: %v", err)
 	}
-	if _, err = client.NetInfo(context.Background()); err != nil {
+	if _, err = callRPC[*ctypes.ResultNetInfo](client, "NetInfo"); err != nil {
 		return err
 	}
-	if _, err = client.ConsensusState(context.Background()); err != nil {
+	if _, err = callRPC[*ctypes.ResultConsensusState](client, "ConsensusState"); err != nil {
 		return err
 	}
-	if _, err = client.DumpConsensusState(context.Background()); err != nil {
+	if _, err = callRPC[*ctypes.ResultDumpConsensusState](client, "DumpConsensusState"); err != nil {
 		return err
 	}
 	gql := httptest.NewServer(http.HandlerFunc(f.graphql))
@@ -784,4 +785,43 @@ func selfTest() error {
 		return errors.New("TLS succeeded without synthetic CA trust")
 	}
 	return nil
+}
+
+// callRPC calls a method of the real gno RPC client by name. The rehearsal
+// builds this file against the frozen backend revision (provenance.REVISION),
+// whose gno client methods take no context, while the protocol contract test
+// builds it against the current backend, whose gno v1.8.1 client takes a
+// context first and a heightGte pointer on Status. callRPC adds
+// context.Background() when the method expects one and fills trailing
+// parameters with nil, so both builds compile and behave alike. Replace it
+// with direct calls once REVISION includes the gno v1.8.1 bump.
+func callRPC[T any](client any, method string, args ...any) (T, error) {
+	var zero T
+	m := reflect.ValueOf(client).MethodByName(method)
+	if !m.IsValid() {
+		return zero, fmt.Errorf("rpc client has no method %s", method)
+	}
+	t := m.Type()
+	in := make([]reflect.Value, 0, t.NumIn())
+	if t.NumIn() > 0 && t.In(0) == reflect.TypeFor[context.Context]() {
+		in = append(in, reflect.ValueOf(context.Background()))
+	}
+	for _, a := range args {
+		in = append(in, reflect.ValueOf(a))
+	}
+	for len(in) < t.NumIn() {
+		in = append(in, reflect.Zero(t.In(len(in))))
+	}
+	if len(in) != t.NumIn() || t.NumOut() != 2 {
+		return zero, fmt.Errorf("rpc client method %s has an unexpected signature %s", method, t)
+	}
+	out := m.Call(in)
+	if err, _ := out[1].Interface().(error); err != nil {
+		return zero, err
+	}
+	result, ok := out[0].Interface().(T)
+	if !ok {
+		return zero, fmt.Errorf("rpc client method %s returned %s", method, out[0].Type())
+	}
+	return result, nil
 }

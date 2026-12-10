@@ -75,8 +75,9 @@ Entries are ordered newest-first within each section.
   (`cosmos/ics23`, `cosmos/gogoproto`, `gtank/merlin`, OTLP trace exporter).
   The OTLP trace exporter modules are raised from the v1.44.0 gno asks for
   to v1.47.0, in line with the other OpenTelemetry modules, for GO-2026-6505.
-  The rehearsal mock services' real-client self-test follows the new client
-  interface. A smoke test decodes `status` and `block` answers captured from
+  The rehearsal mock services' real-client self-test calls the gno client
+  through a small reflection helper, so it builds against both the frozen
+  rehearsal revision and the current backend. A smoke test decodes `status` and `block` answers captured from
   gnoland-1 through the pool and the gno HTTP client. `block_exporter/` is a
   separate Go module with its own gno pin and is unchanged.
 
