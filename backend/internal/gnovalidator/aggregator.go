@@ -1,11 +1,13 @@
 package gnovalidator
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"time"
 
 	"github.com/samouraiworld/gnomonitoring/backend/internal"
+	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
 	"gorm.io/gorm"
 )
 
@@ -15,7 +17,8 @@ import (
 // StartAggregator runs an immediate aggregation pass then repeats every hour.
 // It processes all enabled chains: aggregates complete past days from
 // daily_participations into daily_participation_agregas, then prunes raw rows
-// older than rawRetentionDays.
+// older than rawRetentionDays. Then, for every chain, it rolls up realm usage
+// and prunes it (maintainRealmUsage).
 func StartAggregator(db *gorm.DB) {
 	go func() {
 		for {
@@ -50,6 +53,48 @@ func runAggregation(db *gorm.DB) {
 			log.Printf("[aggregator][%s] prune failed: %v", chainID, err)
 		}
 	}
+	// Realm usage runs after participation for every chain, so a slow or
+	// failing realm usage pass never delays or stops participation.
+	for _, chainID := range internal.EnabledChains {
+		runRealmUsageMaintenanceSafe(db, chainID)
+	}
+}
+
+// realmUsageMaintenance is the realm usage step of one aggregation pass. A
+// variable so tests can make it fail.
+var realmUsageMaintenance = maintainRealmUsage
+
+// runRealmUsageMaintenanceSafe runs realmUsageMaintenance for one chain and
+// only logs its error or panic: the panic would otherwise reach
+// StartAggregator's recover and skip the rest of the pass.
+func runRealmUsageMaintenanceSafe(db *gorm.DB, chainID string) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[aggregator][%s] realm usage panic recovered: %v", chainID, r)
+		}
+	}()
+	if err := realmUsageMaintenance(db, chainID); err != nil {
+		log.Printf("[aggregator][%s] realm usage failed: %v", chainID, err)
+	}
+}
+
+// maintainRealmUsage rolls up the realm usage of the last days into the daily
+// tables, then prunes the rows past retention. The prune still runs when the
+// rollup fails.
+func maintainRealmUsage(db *gorm.DB, chainID string) error {
+	now := time.Now().UTC()
+	rollupErr := database.RollupRealmUsage(db, chainID, now)
+
+	t := GetThresholds()
+	pruned, pruneErr := database.PruneRealmUsage(db, chainID, database.RealmUsageRetention{
+		RawDays:    t.RealmUsageRawRetentionDays,
+		DetailDays: t.RealmUsageDetailRetentionDays,
+		DailyDays:  t.RealmUsageDailyRetentionDays,
+	}, now)
+	if pruned > 0 {
+		log.Printf("[aggregator][%s] pruned %d realm usage rows", chainID, pruned)
+	}
+	return errors.Join(rollupErr, pruneErr)
 }
 
 // aggregateDayQuery upserts daily_participation_agregas for one calendar day,

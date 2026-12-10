@@ -174,6 +174,22 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Realm usage storage (internal, nothing writes yet)** — seven new tables,
+  created by `AutoMigrate` on startup, each led by `chain_id`: raw rows
+  `realm_msgs` (one per message), `realm_storage_events` (storage change per
+  transaction and package) and `realm_usage_blocks` (heights `pending` or
+  `done`); daily rows `realm_usage_daily`, `realm_callers_daily` and
+  `realm_func_daily`; and `realm_packages`. `realmusagestore.Store` stores one
+  decoded block and is idempotent. The hourly aggregator, after the
+  participation pass, rebuilds the daily rows of the last 2 UTC days from the
+  raw rows and prunes in batches of 10 000 rows: raw rows after 7 days,
+  callers and functions after 90, daily realm rows after 400 (admin_config
+  keys `realm_usage_retention_raw_days`, `realm_usage_retention_detail_days`,
+  `realm_usage_retention_daily_days`, minimum 3). A realm usage failure or
+  panic is logged and never stops participation aggregation. No existing table
+  or index changes. Nothing fills the tables until the realtime hook (realm
+  usage phase P4). The `database` package takes plain rows and does not import
+  the decoder, so the server binary still does not link the gno VM packages.
 - **Realm usage decoder (internal, not wired yet)** — new package
   `backend/internal/realmusage` turns a block's raw transactions and the raw
   JSON of `/block_results` for that height into per-transaction and per-realm
