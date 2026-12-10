@@ -95,6 +95,9 @@ type realmUsageEvent struct {
 
 // realmUsageRunner is the realm usage state of one chain.
 type realmUsageRunner struct {
+	// ctx is the context of the chain's monitoring: once it ends, the runner
+	// writes nothing more (see write).
+	ctx     context.Context
 	chainID string
 	db      *gorm.DB
 	client  chainquery.Client
@@ -143,6 +146,7 @@ func getRealmUsageRunner(chainID string) *realmUsageRunner {
 
 func newRealmUsageRunner(db *gorm.DB, chainID string, client chainquery.Client) *realmUsageRunner {
 	return &realmUsageRunner{
+		ctx:       context.Background(),
 		chainID:   chainID,
 		db:        db,
 		client:    client,
@@ -180,7 +184,8 @@ func (r *realmUsageRunner) loadState() {
 // block of that loop is missed. With the flag off the runner makes no RPC
 // call and no database write.
 func StartRealmUsage(ctx context.Context, db *gorm.DB, chainID string, client chainquery.Client) {
-	r := newRealmUsageRunner(db, chainID, client)
+	r := newRealmUsageRunner(db.WithContext(ctx), chainID, client)
+	r.ctx = ctx
 	r.loadState()
 	realmUsageRunnersMu.Lock()
 	realmUsageRunners[chainID] = r
@@ -204,6 +209,19 @@ func (r *realmUsageRunner) start(ctx context.Context, repairEvery time.Duration)
 		realmUsageRunnersMu.Unlock()
 		close(r.done)
 	}()
+}
+
+// write runs one database write of the runner, unless its context ended,
+// while no purge of the chain runs (database.WithRealmUsageWrite): a write
+// after the chain was cancelled never lands, and a purge waits for the write
+// in progress.
+func (r *realmUsageRunner) write(fn func() error) error {
+	return database.WithRealmUsageWrite(r.chainID, func() error {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
+		return fn()
+	})
 }
 
 // WaitRealmUsageStopped waits, up to timeout, for the realm usage runner of
@@ -350,7 +368,7 @@ func (r *realmUsageRunner) flushUncounted() {
 	r.uncounted = map[string]time.Time{}
 	r.mu.Unlock()
 	for day, t := range days {
-		err := database.MarkRealmUsageDayUncounted(r.db, r.chainID, t)
+		err := r.write(func() error { return database.MarkRealmUsageDayUncounted(r.db, r.chainID, t) })
 		r.mu.Lock()
 		if err != nil {
 			if len(r.uncounted) < realmUsageMaxMarkedDays {
@@ -426,7 +444,11 @@ func (r *realmUsageRunner) handleSafe(ev realmUsageEvent) {
 func (r *realmUsageRunner) handle(ev realmUsageEvent) {
 	switch ev.kind {
 	case realmUsageEnableEvent:
-		row, err := database.EnableRealmUsageChain(r.db, r.chainID, ev.height, ev.blockTime)
+		var row *database.RealmUsageChain
+		err := r.write(func() (err error) {
+			row, err = database.EnableRealmUsageChain(r.db, r.chainID, ev.height, ev.blockTime)
+			return err
+		})
 		r.mu.Lock()
 		if err != nil {
 			// Undo, so the next realtime block tries again.
@@ -441,7 +463,9 @@ func (r *realmUsageRunner) handle(ev realmUsageEvent) {
 		}
 		log.Printf("[realmusage][%s] realm usage on from height %d", r.chainID, row.EnabledHeight)
 	case realmUsageDisableEvent:
-		if err := database.DisableRealmUsageChain(r.db, r.chainID, ev.height, ev.blockTime); err != nil {
+		if err := r.write(func() error {
+			return database.DisableRealmUsageChain(r.db, r.chainID, ev.height, ev.blockTime)
+		}); err != nil {
 			r.mu.Lock()
 			r.enabled = true
 			r.mu.Unlock()
@@ -459,7 +483,11 @@ func (r *realmUsageRunner) handle(ev realmUsageEvent) {
 		for i, tx := range ev.txs {
 			txs[i] = tx
 		}
-		status, err := database.QueueRealmUsageBlock(r.db, r.chainID, ev.height, ev.blockTime, txs)
+		var status string
+		err := r.write(func() (err error) {
+			status, err = database.QueueRealmUsageBlock(r.db, r.chainID, ev.height, ev.blockTime, txs)
+			return err
+		})
 		if err != nil {
 			log.Printf("[realmusage][%s] height %d not counted: %v", r.chainID, ev.height, err)
 			r.noteUncounted(ev.blockTime)
@@ -554,7 +582,7 @@ func (r *realmUsageRunner) process(ctx context.Context, h int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return realmusagestore.Store(r.db, r.chainID, blockTime, b)
+	return r.write(func() error { return realmusagestore.Store(r.db, r.chainID, blockTime, b) })
 }
 
 // checkBlockResultsHeight requires the height of a raw /block_results

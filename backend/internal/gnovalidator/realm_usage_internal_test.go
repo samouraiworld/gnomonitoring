@@ -644,3 +644,23 @@ func TestRealmUsageFlagsUnknownKeepState(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, st.DisabledHeight)
 }
+
+// TestRealmUsageCancelledRunnerWritesNothing: once the chain's context ends
+// (chain stopped or deleted), the runner makes no realm usage write.
+func TestRealmUsageCancelledRunnerWritesNothing(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-cancel")
+	setRealmUsageFlag(t, f.chainID, true)
+	f.setTxs(60, callTxs(t, 1, 1))
+	f.sync(60, 60)
+	f.drain()
+	require.Equal(t, map[int64]string{60: database.RealmUsageBlockDone}, f.blockStatus())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.runner.ctx = ctx
+	f.setTxs(61, callTxs(t, 1, 1))
+	f.sync(61, 61)
+	f.drain()
+	require.Equal(t, map[int64]string{60: database.RealmUsageBlockDone}, f.blockStatus())
+	require.Zero(t, f.fake.calls.count("block_results")-1)
+}

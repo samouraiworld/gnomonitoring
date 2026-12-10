@@ -210,7 +210,8 @@ Entries are ordered newest-first within each section.
   rollup now rebuilds only queued days; the prune seals days before the raw
   cutoff and marks partial the days of pending heights it drops. The admin
   "purge all chain data" action waits for the chain's realm usage worker to
-  stop, then also deletes the two tables' rows and the chain's flag. With the
+  stop and for any realm usage write or maintenance in progress, then also
+  deletes the two tables' rows and the chain's flag. With the
   flag off nothing changes: no RPC call, no write.
 
 - **Realm usage storage (internal, nothing writes yet)** — seven new tables,

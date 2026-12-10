@@ -278,8 +278,8 @@ func TestQueueRealmUsageBlock(t *testing.T) {
 }
 
 // TestRealmUsageDayCompleteness: a hole in the participation heights of a
-// day keeps it from being complete; an uncounted block makes a day partial,
-// but leaves a complete day as it is.
+// day keeps it from being complete; an uncounted block makes a day partial
+// and not complete, even one a rollup found complete before.
 func TestRealmUsageDayCompleteness(t *testing.T) {
 	db := testoutils.NewTestDB(t)
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -305,8 +305,8 @@ func TestRealmUsageDayCompleteness(t *testing.T) {
 	require.NoError(t, database.MarkRealmUsageDayUncounted(db, "c", d1.Add(time.Hour)))
 	require.NoError(t, database.MarkRealmUsageDayUncounted(db, "c", d2.Add(time.Hour)))
 	days = realmDays(t, db, "c")
-	require.True(t, days[d1.Format("2006-01-02")].Complete)
-	require.False(t, days[d1.Format("2006-01-02")].Partial)
+	require.False(t, days[d1.Format("2006-01-02")].Complete)
+	require.True(t, days[d1.Format("2006-01-02")].Partial)
 	require.True(t, days[d2.Format("2006-01-02")].Partial)
 }
 
@@ -336,4 +336,34 @@ func TestRealmUsageRollupFailureKeepsDayQueued(t *testing.T) {
 	day2 := realmDays(t, db, "c")["2026-12-09"]
 	require.True(t, day2.NeedsRollup)
 	require.Greater(t, day2.Generation, day.Generation)
+}
+
+// TestPurgeChainAllData_WaitsForRealmUsageWrite: a purge waits for a realm
+// usage write in progress, so the write cannot land after the purge.
+func TestPurgeChainAllData_WaitsForRealmUsageWrite(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	at := time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC)
+	entered, release, writeDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		writeDone <- database.WithRealmUsageWrite("c", func() error {
+			close(entered)
+			<-release
+			return database.MarkRealmUsageBlockPending(db, "c", 1, at)
+		})
+	}()
+	<-entered
+	purged := make(chan error, 1)
+	go func() { purged <- database.PurgeChainAllData(db, "c") }()
+	select {
+	case err := <-purged:
+		t.Fatalf("purge did not wait for the write: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-writeDone)
+	require.NoError(t, <-purged)
+	var n int64
+	require.NoError(t, db.Model(&database.RealmUsageBlock{}).Where("chain_id = ?", "c").Count(&n).Error)
+	require.Zero(t, n)
+	require.Empty(t, realmDays(t, db, "c"))
 }

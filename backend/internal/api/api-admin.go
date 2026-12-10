@@ -432,10 +432,11 @@ func handleDeleteChain(w http.ResponseWriter, r *http.Request, db *gorm.DB, chai
 		return
 	}
 	chainmanager.Cancel(chainID)
-	// Realm usage writes from its own goroutines: let them stop first, so
-	// none lands after the purge.
+	// Realm usage writes from its own goroutines: let them stop first. A
+	// runner still stopping writes nothing after the cancel, and the purge
+	// waits for a write in progress (database.WithRealmUsageWrite).
 	if !gnovalidator.WaitRealmUsageStopped(chainID, 15*time.Second) {
-		log.Printf("[admin] DELETE /chains/%s: realm usage still stopping, purging anyway", chainID)
+		log.Printf("[admin] DELETE /chains/%s: realm usage still stopping; its writes are blocked, purging", chainID)
 	}
 	internal.RemoveChain(chainID)
 	if err := internal.WriteConfig(); err != nil {

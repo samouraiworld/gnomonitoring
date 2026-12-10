@@ -325,6 +325,11 @@ func UpdateHourReportAdmin(db *gorm.DB, userID string, hour, minute int, timezon
 // PurgeChainAllData deletes all chain data: participations, aggregates, alerts,
 // monikers, telegram subscriptions and realm usage for the given chain.
 func PurgeChainAllData(db *gorm.DB, chainID string) error {
+	// No realm usage write or maintenance of the chain runs during the
+	// purge, and one in progress ends first (see WithRealmUsageWrite).
+	l := realmUsageChainLock(chainID)
+	l.Lock()
+	defer l.Unlock()
 	tx := db.Begin()
 	if tx.Error != nil {
 		return tx.Error

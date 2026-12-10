@@ -5,11 +5,33 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// realmUsageChainLocks holds, per chain, the lock that orders realm usage
+// writes against a purge of the chain (PurgeChainAllData).
+var realmUsageChainLocks sync.Map
+
+func realmUsageChainLock(chainID string) *sync.RWMutex {
+	v, _ := realmUsageChainLocks.LoadOrStore(chainID, &sync.RWMutex{})
+	l, _ := v.(*sync.RWMutex) // the map holds only *sync.RWMutex
+	return l
+}
+
+// WithRealmUsageWrite runs fn, a realm usage write or maintenance step of
+// chainID, while no purge of the chain runs: a purge waits for fn to end,
+// and fn waits for a purge in progress. fn must not call
+// WithRealmUsageWrite or PurgeChainAllData.
+func WithRealmUsageWrite(chainID string, fn func() error) error {
+	l := realmUsageChainLock(chainID)
+	l.RLock()
+	defer l.RUnlock()
+	return fn()
+}
 
 // RealmUsageEnabledKeyPrefix starts the admin_configs key of the per-chain
 // realm usage flag, named like validator_report_enabled.<chain_id>. The key
@@ -108,8 +130,7 @@ func MarkRealmUsageDayUncounted(db *gorm.DB, chainID string, t time.Time) error 
 	err := db.Exec(`
 		INSERT INTO realm_usage_days (chain_id, day, needs_rollup, partial, sealed, pending_heights, complete)
 		VALUES (?, CAST(? AS date), false, true, false, 0, false)
-		ON CONFLICT (chain_id, day) DO UPDATE SET partial = true
-		WHERE NOT realm_usage_days.complete`,
+		ON CONFLICT (chain_id, day) DO UPDATE SET partial = true, complete = false`,
 		chainID, realmUsageDayOf(t)).Error
 	if err != nil {
 		return fmt.Errorf("MarkRealmUsageDayUncounted(%s): %w", chainID, err)
