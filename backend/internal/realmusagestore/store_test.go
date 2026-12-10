@@ -222,7 +222,7 @@ func TestRollupRealmUsage_HandComputed(t *testing.T) {
 	for _, h := range []int64{2182738, 2182754, 2158711, 2170606, 2171633, 2182874} {
 		storeFixture(t, db, "gnoland-1", "gnoland-1", h, at)
 	}
-	require.NoError(t, database.RollupRealmUsage(db, "gnoland-1", now))
+	require.NoError(t, database.RollupRealmUsage(db, "gnoland-1", now, 7))
 
 	const failedCaller = "g148cuh9tnxpedp59wthgkf8sh5dwj24tm4tdsjd"
 	row := func(pkg string, calls, failed, distinct, gas, est, fees, bytes, deposit, indirect int64) database.RealmUsageDaily {
@@ -288,7 +288,7 @@ func TestRollupRealmUsage_HandComputed(t *testing.T) {
 
 	// Running the rollup again gives the same rows.
 	before := allRealmRows(t, db, "gnoland-1")
-	require.NoError(t, database.RollupRealmUsage(db, "gnoland-1", now))
+	require.NoError(t, database.RollupRealmUsage(db, "gnoland-1", now, 7))
 	require.Equal(t, before, allRealmRows(t, db, "gnoland-1"))
 }
 
@@ -330,7 +330,7 @@ func TestRollupRealmUsage_MatchesDecoder(t *testing.T) {
 			w.DistinctCallers = int64(len(cs))
 			want[realm] = w
 		}
-		require.NoError(t, database.RollupRealmUsage(db, chain, now))
+		require.NoError(t, database.RollupRealmUsage(db, chain, now, 7))
 		got := dailyByRealm(t, db, chain, day)
 		for k, v := range got {
 			v.Day = utcDay(v.Day)
@@ -350,10 +350,10 @@ func TestRealmUsage_MultiChainIsolation(t *testing.T) {
 	storeFixture(t, db, "chain-b", "gnoland-1", 2182738, at)
 	storeFixture(t, db, "chain-b", "gnoland-1", 2182754, at)
 
-	require.NoError(t, database.RollupRealmUsage(db, "chain-a", now))
+	require.NoError(t, database.RollupRealmUsage(db, "chain-a", now, 7))
 	require.Zero(t, countRows(t, db, "realm_usage_daily", "chain-b"), "rollup of chain-a wrote chain-b rows")
 
-	require.NoError(t, database.RollupRealmUsage(db, "chain-b", now))
+	require.NoError(t, database.RollupRealmUsage(db, "chain-b", now, 7))
 	a := dailyByRealm(t, db, "chain-a", utcDay(now))
 	b := dailyByRealm(t, db, "chain-b", utcDay(now))
 	require.Equal(t, int64(0), a["gno.land/r/gnoland/wugnot"].Calls)

@@ -103,15 +103,37 @@ func TestRunAggregation_RealmUsageRollupAndPrune(t *testing.T) {
 	require.Equal(t, []int64{2}, heights)
 }
 
+func TestRunAggregation_RealmUsageRollupFailureStillPrunes(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	now := time.Now().UTC()
+	rec := database.RealmUsageRecords{Msgs: []database.RealmMsg{{
+		MsgType: database.RealmMsgTypeCall, PkgPath: "gno.land/r/demo/counter", Func: "Incr", Caller: "g1a", Success: true,
+	}}}
+	// Today's day fails to roll up; the block of 8 days ago is past the raw
+	// cutoff and is pruned anyway.
+	require.NoError(t, database.StoreRealmUsageBlock(db, "chain-a", 2, now, rec))
+	require.NoError(t, database.StoreRealmUsageBlock(db, "chain-a", 1, now.AddDate(0, 0, -8), rec))
+	require.NoError(t, db.Exec(`DROP TABLE realm_func_daily`).Error)
+
+	require.Error(t, maintainRealmUsage(db, "chain-a"))
+	var heights []int64
+	require.NoError(t, db.Raw(`SELECT height FROM realm_msgs WHERE chain_id = ? ORDER BY height`, "chain-a").Scan(&heights).Error)
+	require.Equal(t, []int64{2}, heights)
+}
+
 func TestSanitizeRealmUsageRetention(t *testing.T) {
 	got := sanitizeRealmUsageRetention(Thresholds{
 		RealmUsageRawRetentionDays:    0,
 		RealmUsageDetailRetentionDays: 2,
-		RealmUsageDailyRetentionDays:  400,
+		RealmUsageDailyRetentionDays:  1_000_000_000,
 	})
 	require.Equal(t, 3, got.RealmUsageRawRetentionDays)
-	require.Equal(t, 3, got.RealmUsageDetailRetentionDays)
-	require.Equal(t, 400, got.RealmUsageDailyRetentionDays)
+	require.Equal(t, 4, got.RealmUsageDetailRetentionDays, "at least raw + 1")
+	require.Equal(t, 36_500, got.RealmUsageDailyRetentionDays)
+	big := sanitizeRealmUsageRetention(Thresholds{RealmUsageRawRetentionDays: 500, RealmUsageDetailRetentionDays: 10, RealmUsageDailyRetentionDays: 400})
+	require.Equal(t, []int{90, 91, 400}, []int{big.RealmUsageRawRetentionDays, big.RealmUsageDetailRetentionDays, big.RealmUsageDailyRetentionDays})
+	same := sanitizeRealmUsageRetention(Thresholds{RealmUsageRawRetentionDays: 7, RealmUsageDetailRetentionDays: 90, RealmUsageDailyRetentionDays: 400})
+	require.Equal(t, []int{7, 90, 400}, []int{same.RealmUsageRawRetentionDays, same.RealmUsageDetailRetentionDays, same.RealmUsageDailyRetentionDays})
 
 	defaults := GetThresholds()
 	require.Equal(t, 7, defaults.RealmUsageRawRetentionDays)

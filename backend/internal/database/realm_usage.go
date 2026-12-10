@@ -1,10 +1,14 @@
 package database
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -18,9 +22,29 @@ const realmUsageInsertBatch = 1000
 // daily_participations, to keep each transaction short.
 const realmUsagePruneBatch = 10_000
 
-// RealmUsageRollupDays is the number of UTC days, today included, whose
-// daily rows RollupRealmUsage recomputes from the raw rows on each run.
-const RealmUsageRollupDays = 2
+// Retention bounds, in days. Raw rows are rolled up every hour, day by day,
+// so their retention stays short; the daily tables can keep up to 100 years
+// (a larger value would overflow the cutoff timestamp).
+const (
+	RealmUsageMinRetentionDays    = 3
+	RealmUsageMaxRawRetentionDays = 90
+	RealmUsageMaxRetentionDays    = 36_500
+)
+
+// Caps on the text of the raw rows. Paths, function names and callers come
+// from transactions anyone can send; a longer key would not fit a btree index
+// entry (about 2.7 kB) and would fail the daily rollup.
+const (
+	maxRealmPkgPathBytes = 512
+	maxRealmFuncBytes    = 256
+	maxRealmAddressBytes = 128
+	maxRealmKindBytes    = 128
+)
+
+// maxRealmAmount caps gas, fee, storage and deposit values of one row, so
+// that daily sums stay far below the bigint range even when a block holds
+// absurd values.
+const maxRealmAmount = 1_000_000_000_000
 
 // Message types of realm_msgs.msg_type the rollup reads. They are the
 // values of realmusage.MsgKind (the realmusagestore tests check it); this
@@ -62,8 +86,8 @@ type RealmUsageRecords struct {
 // records are not stored yet. A height already recorded, pending or done,
 // is left unchanged.
 func MarkRealmUsageBlockPending(db *gorm.DB, chainID string, height int64, blockTime time.Time) error {
-	if chainID == "" || height <= 0 {
-		return fmt.Errorf("MarkRealmUsageBlockPending: invalid chain %q or height %d", chainID, height)
+	if chainID == "" || height <= 0 || !validRealmBlockTime(blockTime) {
+		return fmt.Errorf("MarkRealmUsageBlockPending: invalid chain %q, height %d or block time %s", chainID, height, blockTime)
 	}
 	row := RealmUsageBlock{ChainID: chainID, Height: height, BlockTime: blockTime.UTC(), Status: RealmUsageBlockPending}
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
@@ -75,21 +99,33 @@ func MarkRealmUsageBlockPending(db *gorm.DB, chainID string, height int64, block
 // StoreRealmUsageBlock stores the records of one block and marks the height
 // done, in one transaction. It is idempotent: storing the same block again
 // changes nothing (raw rows are keyed by their position in the block and
-// inserted with ON CONFLICT DO NOTHING; package rows are set to the same
-// values). The ChainID, Height and BlockTime of every row are set here.
+// inserted with ON CONFLICT DO NOTHING; the block row keeps its first
+// block_time; package heights only move forward). The ChainID, Height and
+// BlockTime of every row are set here, and text and amounts are cleaned (see
+// cleanRealmText and clampRealmAmount).
 func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime time.Time, rec RealmUsageRecords) error {
-	if chainID == "" || height <= 0 {
-		return fmt.Errorf("StoreRealmUsageBlock: invalid chain %q or height %d", chainID, height)
+	if chainID == "" || height <= 0 || !validRealmBlockTime(blockTime) {
+		return fmt.Errorf("StoreRealmUsageBlock: invalid chain %q, height %d or block time %s", chainID, height, blockTime)
 	}
 	blockTime = blockTime.UTC()
 	msgs := make([]RealmMsg, len(rec.Msgs))
 	for i, m := range rec.Msgs {
 		m.ChainID, m.Height, m.BlockTime = chainID, height, blockTime
+		m.MsgType = cleanRealmText(m.MsgType, maxRealmKindBytes)
+		m.PkgPath = cleanRealmText(m.PkgPath, maxRealmPkgPathBytes)
+		m.Func = cleanRealmText(m.Func, maxRealmFuncBytes)
+		m.Caller = cleanRealmText(m.Caller, maxRealmAddressBytes)
+		m.ErrorKind = cleanRealmText(m.ErrorKind, maxRealmKindBytes)
+		m.GasUsedShare = clampRealmAmount(m.GasUsedShare, false)
+		m.FeeUgnot = clampRealmAmount(m.FeeUgnot, false)
 		msgs[i] = m
 	}
 	storage := make([]RealmStorageEvent, len(rec.Storage))
 	for i, e := range rec.Storage {
 		e.ChainID, e.Height, e.BlockTime = chainID, height, blockTime
+		e.PkgPath = cleanRealmText(e.PkgPath, maxRealmPkgPathBytes)
+		e.BytesDelta = clampRealmAmount(e.BytesDelta, true)
+		e.DepositDeltaUgnot = clampRealmAmount(e.DepositDeltaUgnot, true)
 		storage[i] = e
 	}
 
@@ -111,11 +147,14 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 				return err
 			}
 		}
-		block := RealmUsageBlock{ChainID: chainID, Height: height, BlockTime: blockTime, Status: RealmUsageBlockDone}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "chain_id"}, {Name: "height"}},
-			DoUpdates: clause.AssignmentColumns([]string{"block_time", "status"}),
-		}).Create(&block).Error; err != nil {
+		// A pending row becomes done with the block_time of the raw rows; a
+		// row already done keeps its first block_time on a replay (the raw
+		// rows, inserted with DO NOTHING, keep theirs too).
+		if err := tx.Exec(`
+			INSERT INTO realm_usage_blocks (chain_id, height, block_time, status) VALUES (?, ?, ?, ?)
+			ON CONFLICT (chain_id, height) DO UPDATE SET status = excluded.status, block_time = excluded.block_time
+			WHERE realm_usage_blocks.status <> excluded.status`,
+			chainID, height, blockTime, RealmUsageBlockDone).Error; err != nil {
 			return fmt.Errorf("upsert realm_usage_blocks: %w", err)
 		}
 		return nil
@@ -126,33 +165,87 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 	return nil
 }
 
+// validRealmBlockTime accepts block times Postgres can store and the
+// retention arithmetic handles: years 1970 to 9999.
+func validRealmBlockTime(t time.Time) bool {
+	y := t.UTC().Year()
+	return y >= 1970 && y <= 9999
+}
+
+// cleanRealmText makes s safe to store and index: invalid UTF-8 is replaced,
+// NUL bytes (rejected by Postgres text) are removed, and the result fits in
+// max bytes. When cleaning changes s, or s holds a '#' (never in a real gno
+// path, function name or address), a hash of the original is appended after
+// a '#', so two different hostile strings, or a string built to look like a
+// cleaned one, do not collapse into one key.
+func cleanRealmText(s string, max int) string {
+	clean := strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+	if clean == s && len(s) <= max && !strings.Contains(s, "#") {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	suffix := "#" + hex.EncodeToString(sum[:16])
+	n := min(len(clean), max-len(suffix))
+	for n > 0 && n < len(clean) && !utf8.RuneStart(clean[n]) {
+		n--
+	}
+	return clean[:n] + suffix
+}
+
+// clampRealmAmount bounds v to [0, maxRealmAmount], or to
+// [-maxRealmAmount, maxRealmAmount] when signed.
+func clampRealmAmount(v int64, signed bool) int64 {
+	lo := int64(0)
+	if signed {
+		lo = -maxRealmAmount
+	}
+	return min(max(v, lo), maxRealmAmount)
+}
+
+// Package upserts. A change only moves its height forward, so blocks stored
+// out of order (a backfill) end with the latest add, enable and reject.
+const (
+	upsertRealmPackageAddedQuery = `
+	INSERT INTO realm_packages (chain_id, pkg_path, kind, creator, submitted_height, file_count, source_bytes)
+	VALUES (?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT (chain_id, pkg_path) DO UPDATE SET
+	  kind = excluded.kind, creator = excluded.creator, submitted_height = excluded.submitted_height,
+	  file_count = excluded.file_count, source_bytes = excluded.source_bytes
+	WHERE realm_packages.submitted_height IS NULL OR realm_packages.submitted_height <= excluded.submitted_height`
+	upsertRealmPackageEnabledQuery = `
+	INSERT INTO realm_packages (chain_id, pkg_path, kind, enabled_height) VALUES (?, ?, ?, ?)
+	ON CONFLICT (chain_id, pkg_path) DO UPDATE SET
+	  enabled_height = GREATEST(realm_packages.enabled_height, excluded.enabled_height)`
+	upsertRealmPackageRejectedQuery = `
+	INSERT INTO realm_packages (chain_id, pkg_path, kind, rejected_height) VALUES (?, ?, ?, ?)
+	ON CONFLICT (chain_id, pkg_path) DO UPDATE SET
+	  rejected_height = GREATEST(realm_packages.rejected_height, excluded.rejected_height)`
+)
+
 // upsertRealmPackage records one package change in realm_packages. Each
 // change sets only its own columns, so an add and a later enable of the same
 // package end up on one row.
 func upsertRealmPackage(tx *gorm.DB, chainID string, height int64, p RealmPackageChange) error {
-	if p.PkgPath == "" {
-		return errors.New("upsert realm_packages: empty pkg_path")
+	path := cleanRealmText(p.PkgPath, maxRealmPkgPathBytes)
+	if path == "" {
+		// Nothing to key the row on; not worth failing the whole block.
+		return nil
 	}
-	row := RealmPackage{ChainID: chainID, PkgPath: p.PkgPath, Kind: packageKind(p.PkgPath)}
-	var update []string
+	kind := packageKind(path)
+	var res *gorm.DB
 	switch p.Change {
 	case RealmPackageAdded:
-		row.Creator, row.SubmittedHeight, row.FileCount, row.SourceBytes = p.Creator, &height, p.FileCount, p.SourceBytes
-		update = []string{"kind", "creator", "submitted_height", "file_count", "source_bytes"}
+		res = tx.Exec(upsertRealmPackageAddedQuery, chainID, path, kind,
+			cleanRealmText(p.Creator, maxRealmAddressBytes), height, max(p.FileCount, 0), clampRealmAmount(p.SourceBytes, false))
 	case RealmPackageEnabled:
-		row.EnabledHeight = &height
-		update = []string{"enabled_height"}
+		res = tx.Exec(upsertRealmPackageEnabledQuery, chainID, path, kind, height)
 	case RealmPackageRejected:
-		row.RejectedHeight = &height
-		update = []string{"rejected_height"}
+		res = tx.Exec(upsertRealmPackageRejectedQuery, chainID, path, kind, height)
 	default:
-		return fmt.Errorf("upsert realm_packages %s: unknown change %q", p.PkgPath, p.Change)
+		return fmt.Errorf("upsert realm_packages %s: unknown change %q", path, p.Change)
 	}
-	if err := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "chain_id"}, {Name: "pkg_path"}},
-		DoUpdates: clause.AssignmentColumns(update),
-	}).Create(&row).Error; err != nil {
-		return fmt.Errorf("upsert realm_packages %s: %w", p.PkgPath, err)
+	if res.Error != nil {
+		return fmt.Errorf("upsert realm_packages %s: %w", path, res.Error)
 	}
 	return nil
 }
@@ -167,11 +260,17 @@ func packageKind(pkgPath string) string {
 	return parts[1]
 }
 
+// capBigint turns a SUM (numeric) into a bigint, saturating instead of
+// failing the whole day when the sum leaves the bigint range.
+func capBigint(expr string) string {
+	return "LEAST(GREATEST(COALESCE(" + expr + ", 0), -9223372036854775808), 9223372036854775807)::bigint"
+}
+
 // Rollup queries. Each recomputes one UTC day [start, end) of one chain from
 // the raw rows; RollupRealmUsage deletes the day's rows first, in the same
 // transaction, so a realm or caller that is no longer in the raw rows
 // disappears too.
-const rollupRealmUsageDailyQuery = `
+var rollupRealmUsageDailyQuery = `
 	INSERT INTO realm_usage_daily
 	  (chain_id, day, pkg_path, calls, calls_failed, distinct_callers,
 	   gas_used, gas_estimated, fees_ugnot,
@@ -179,8 +278,8 @@ const rollupRealmUsageDailyQuery = `
 	SELECT
 	  @chain, CAST(@day AS date), COALESCE(m.pkg_path, s.pkg_path),
 	  COALESCE(m.calls, 0), COALESCE(m.calls_failed, 0), COALESCE(m.distinct_callers, 0),
-	  COALESCE(m.gas_used, 0), COALESCE(m.gas_estimated, 0), COALESCE(m.fees_ugnot, 0),
-	  COALESCE(s.bytes_delta, 0), COALESCE(s.deposit_delta, 0), COALESCE(s.indirect_writes, 0)
+	  ` + capBigint("m.gas_used") + `, ` + capBigint("m.gas_estimated") + `, ` + capBigint("m.fees_ugnot") + `,
+	  ` + capBigint("s.bytes_delta") + `, ` + capBigint("s.deposit_delta") + `, COALESCE(s.indirect_writes, 0)
 	FROM (
 	  SELECT pkg_path,
 	    COUNT(*) FILTER (WHERE msg_type IN (@call, @run))                                    AS calls,
@@ -220,24 +319,67 @@ const rollupRealmFuncDailyQuery = `
 	GROUP BY pkg_path, func`
 
 // RollupRealmUsage recomputes, for one chain, the realm_usage_daily,
-// realm_callers_daily and realm_func_daily rows of the last
-// RealmUsageRollupDays UTC days (today included) from the raw rows. Each day
-// is one transaction (delete the day, insert it again), so running it twice
-// gives the same rows. Days are UTC calendar days of block_time.
-func RollupRealmUsage(db *gorm.DB, chainID string, now time.Time) error {
+// realm_callers_daily and realm_func_daily rows of every UTC day from
+// RealmUsageRawCutoff (today minus rawDays) to today that has a stored block
+// in realm_usage_blocks.
+//
+// PruneRealmUsage deletes raw rows by whole UTC days before that same cutoff,
+// realm_usage_blocks first, so every day the rollup rebuilds still has all
+// its raw rows, and a day before the cutoff is never rebuilt: its daily rows
+// stay as they were, even if a late block of that day is stored. A block
+// stored late for a day inside the window is rolled up.
+//
+// Days go newest first and a failing day does not stop the others; the
+// errors are joined. Each day is one transaction (delete the day, insert it
+// again), so running it twice gives the same rows.
+func RollupRealmUsage(db *gorm.DB, chainID string, now time.Time, rawDays int) error {
 	if chainID == "" {
 		return errors.New("RollupRealmUsage: empty chain id")
 	}
-	now = now.UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	for i := RealmUsageRollupDays - 1; i >= 0; i-- {
-		start := today.AddDate(0, 0, -i)
-		if err := rollupRealmUsageDay(db, chainID, start); err != nil {
-			return fmt.Errorf("RollupRealmUsage(%s, %s): %w", chainID, start.Format("2006-01-02"), err)
+	if rawDays < RealmUsageMinRetentionDays || rawDays > RealmUsageMaxRawRetentionDays {
+		return fmt.Errorf("RollupRealmUsage: raw retention %d out of [%d, %d]", rawDays, RealmUsageMinRetentionDays, RealmUsageMaxRawRetentionDays)
+	}
+	today := utcMidnight(now)
+	var days []string
+	if err := db.Raw(`
+		SELECT DISTINCT to_char(block_time AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d
+		FROM realm_usage_blocks
+		WHERE chain_id = ? AND status = ? AND block_time >= ? AND block_time < ?
+		ORDER BY d DESC`,
+		chainID, RealmUsageBlockDone, RealmUsageRawCutoff(now, rawDays), today.AddDate(0, 0, 1)).Scan(&days).Error; err != nil {
+		return fmt.Errorf("RollupRealmUsage(%s): list days: %w", chainID, err)
+	}
+	var errs []error
+	for _, d := range days {
+		start, err := time.Parse("2006-01-02", d)
+		if err == nil {
+			err = rollupRealmUsageDay(db, chainID, start)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("RollupRealmUsage(%s, %s): %w", chainID, d, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
+
+// RealmUsageRawCutoff is the first instant whose raw rows are kept: today's
+// UTC midnight minus rawDays. The rollup rebuilds no day before it and the
+// prune deletes every raw row before it.
+func RealmUsageRawCutoff(now time.Time, rawDays int) time.Time {
+	return utcMidnight(now).AddDate(0, 0, -rawDays)
+}
+
+func utcMidnight(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// Bounds of one rollup transaction, so that a slow or blocked rollup gives up
+// instead of holding the aggregator.
+const (
+	realmUsageRollupStatementTimeout = "60s"
+	realmUsageRollupLockTimeout      = "10s"
+)
 
 func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
 	args := map[string]any{
@@ -249,6 +391,24 @@ func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
 		"run":   RealmMsgTypeRun,
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL statement_timeout = '` + realmUsageRollupStatementTimeout + `'`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`SET LOCAL lock_timeout = '` + realmUsageRollupLockTimeout + `'`).Error; err != nil {
+			return err
+		}
+		// One rollup per chain and day at a time. A try-lock, not a wait: in
+		// REPEATABLE READ the lock query already takes the snapshot, so a
+		// waiting rollup would not see the rows of the one it waited for. A
+		// busy day is skipped; the rollup holding it rebuilds it.
+		var locked bool
+		if err := tx.Raw(`SELECT pg_try_advisory_xact_lock(hashtext('realm_usage_rollup:' || ? || ':' || ?))`,
+			chainID, args["day"]).Scan(&locked).Error; err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		if !locked {
+			return nil
+		}
 		for _, table := range []string{"realm_usage_daily", "realm_callers_daily", "realm_func_daily"} {
 			if err := tx.Exec(`DELETE FROM `+table+` WHERE chain_id = ? AND day = CAST(? AS date)`,
 				chainID, args["day"]).Error; err != nil {
@@ -261,7 +421,7 @@ func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
 			}
 		}
 		return nil
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 }
 
 // RealmUsageRetention holds the retention of the realm usage tables, in days
@@ -285,20 +445,24 @@ type realmUsagePruneTarget struct {
 }
 
 // PruneRealmUsage deletes, for one chain, the realm usage rows past
-// retention, in batches of 10 000 rows. Raw rows go by block_time
-// (older than now minus RawDays); daily rows go by day (before today minus
-// DetailDays or DailyDays, in UTC days). realm_packages is never pruned.
+// retention, in batches of 10 000 rows. Raw rows go by whole UTC days of
+// block_time (before today's midnight minus RawDays); daily rows go by day
+// (before today minus DetailDays or DailyDays). realm_packages is never
+// pruned.
 // Returns the number of rows deleted.
 func PruneRealmUsage(db *gorm.DB, chainID string, r RealmUsageRetention, now time.Time) (int64, error) {
 	if chainID == "" {
 		return 0, errors.New("PruneRealmUsage: empty chain id")
 	}
-	if r.RawDays <= 0 || r.DetailDays <= 0 || r.DailyDays <= 0 {
-		return 0, fmt.Errorf("PruneRealmUsage: retention must be positive, got %+v", r)
+	if r.RawDays < RealmUsageMinRetentionDays || r.RawDays > RealmUsageMaxRawRetentionDays ||
+		r.DetailDays <= r.RawDays || r.DetailDays > RealmUsageMaxRetentionDays ||
+		r.DailyDays <= r.RawDays || r.DailyDays > RealmUsageMaxRetentionDays {
+		return 0, fmt.Errorf("PruneRealmUsage: retention out of bounds (raw 3 to 90, detail and daily raw+1 to 36500): %+v", r)
 	}
 	now = now.UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	rawCutoff := now.AddDate(0, 0, -r.RawDays)
+	today := utcMidnight(now)
+	// Whole UTC days, before the cutoff RollupRealmUsage starts at.
+	rawCutoff := RealmUsageRawCutoff(now, r.RawDays)
 	detailCutoff := today.AddDate(0, 0, -r.DetailDays).Format("2006-01-02")
 	dailyCutoff := today.AddDate(0, 0, -r.DailyDays).Format("2006-01-02")
 
@@ -306,22 +470,27 @@ func PruneRealmUsage(db *gorm.DB, chainID string, r RealmUsageRetention, now tim
 		realmUsagePruneTarget
 		cutoff any
 	}{
+		// realm_usage_blocks first: a day with no block row is never rebuilt,
+		// so a prune stopped halfway cannot leave a day half-deleted and
+		// still rebuilt.
+		{realmUsagePruneTarget{"realm_usage_blocks", "chain_id, height", "block_time"}, rawCutoff},
 		{realmUsagePruneTarget{"realm_msgs", "chain_id, height, tx_index, msg_index", "block_time"}, rawCutoff},
 		{realmUsagePruneTarget{"realm_storage_events", "chain_id, height, tx_index, pkg_path", "block_time"}, rawCutoff},
-		{realmUsagePruneTarget{"realm_usage_blocks", "chain_id, height", "block_time"}, rawCutoff},
 		{realmUsagePruneTarget{"realm_callers_daily", "chain_id, day, pkg_path, caller", "day"}, detailCutoff},
 		{realmUsagePruneTarget{"realm_func_daily", "chain_id, day, pkg_path, func", "day"}, detailCutoff},
 		{realmUsagePruneTarget{"realm_usage_daily", "chain_id, day, pkg_path", "day"}, dailyCutoff},
 	}
+	// A failing table does not stop the others.
 	var total int64
+	var errs []error
 	for _, t := range targets {
 		n, err := pruneRealmUsageTable(db, chainID, t.realmUsagePruneTarget, t.cutoff)
 		total += n
 		if err != nil {
-			return total, fmt.Errorf("PruneRealmUsage(%s): %s: %w", chainID, t.table, err)
+			errs = append(errs, fmt.Errorf("PruneRealmUsage(%s): %s: %w", chainID, t.table, err))
 		}
 	}
-	return total, nil
+	return total, errors.Join(errs...)
 }
 
 func pruneRealmUsageTable(db *gorm.DB, chainID string, t realmUsagePruneTarget, cutoff any) (int64, error) {

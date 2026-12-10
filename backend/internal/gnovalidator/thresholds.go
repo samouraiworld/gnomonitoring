@@ -206,28 +206,23 @@ const (
 	defaultRealmUsageDailyRetentionDays  = 400
 )
 
-// minRealmUsageRetentionDays keeps every realm usage retention above the
-// rollup window: the rollup rebuilds the daily rows of the last
-// database.RealmUsageRollupDays days from raw rows, so raw rows must cover
-// them, and daily rows pruned inside that window would be rebuilt every hour.
-const minRealmUsageRetentionDays = database.RealmUsageRollupDays + 1
-
-// sanitizeRealmUsageRetention raises any realm usage retention below
-// minRealmUsageRetentionDays to that minimum.
+// sanitizeRealmUsageRetention brings the realm usage retentions within the
+// bounds database.PruneRealmUsage accepts: raw rows in [3, 90] days (the
+// rollup rebuilds every day that still has raw rows each hour), callers,
+// functions and daily rows in [raw + 1, 36 500] days, so the rollup never
+// rebuilds daily rows the same pass would prune.
 func sanitizeRealmUsageRetention(t Thresholds) Thresholds {
-	for _, v := range []struct {
-		key string
-		val *int
-	}{
-		{"realm_usage_retention_raw_days", &t.RealmUsageRawRetentionDays},
-		{"realm_usage_retention_detail_days", &t.RealmUsageDetailRetentionDays},
-		{"realm_usage_retention_daily_days", &t.RealmUsageDailyRetentionDays},
-	} {
-		if *v.val < minRealmUsageRetentionDays {
-			log.Printf("[thresholds] %s = %d is below %d, using %d", v.key, *v.val, minRealmUsageRetentionDays, minRealmUsageRetentionDays)
-			*v.val = minRealmUsageRetentionDays
+	clamp := func(key string, val *int, lo, hi int) {
+		if c := min(max(*val, lo), hi); c != *val {
+			log.Printf("[thresholds] %s = %d is out of [%d, %d], using %d", key, *val, lo, hi, c)
+			*val = c
 		}
 	}
+	clamp("realm_usage_retention_raw_days", &t.RealmUsageRawRetentionDays,
+		database.RealmUsageMinRetentionDays, database.RealmUsageMaxRawRetentionDays)
+	floor := t.RealmUsageRawRetentionDays + 1
+	clamp("realm_usage_retention_detail_days", &t.RealmUsageDetailRetentionDays, floor, database.RealmUsageMaxRetentionDays)
+	clamp("realm_usage_retention_daily_days", &t.RealmUsageDailyRetentionDays, floor, database.RealmUsageMaxRetentionDays)
 	return t
 }
 
