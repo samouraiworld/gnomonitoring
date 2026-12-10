@@ -1,0 +1,46 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "2182457",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": {
+              "@type": "/abci.StringError",
+              "value": "storage deposit processing encountered one or more errors: lockStorageDeposit failed for realm gno.land/r/gnoswap/gov/staker: unable to transfer deposit gno.land/r/gnoswap/gov/staker, vesting locked coins error"
+            },
+            "Data": "Cgo=",
+            "Events": null,
+            "Log": "msg:0,success:true,log:,events:[]\nmsg:1,success:false,log:\u0026fmt.wrapError{msg:\"storage deposit processing encountered one or more errors: lockStorageDeposit failed for realm gno.land/r/gnoswap/gov/staker: unable to transfer deposit gno.land/r/gnoswap/gov/staker, vesting locked coins error\", err:(*errors.joinError)(0xc0830cc9d8)},events:[]",
+            "Info": "\nvm.version=v1.8.1"
+          },
+          "GasWanted": "119720185",
+          "GasUsed": "108523305"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": null,
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}

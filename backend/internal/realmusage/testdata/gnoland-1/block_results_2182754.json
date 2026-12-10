@@ -1,0 +1,79 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "2182754",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": "Cgo=",
+            "Events": [
+              {
+                "@type": "/bank.TransferEvent",
+                "from": "g15vj5q08amlvyd0nx6zjgcvwq2d0gt9fcchrvum",
+                "to": "g1uzqhpyuus8zwvuaszwfv38f3actnz9ar5tg5ms",
+                "coins": "245000000ugnot"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Transfer",
+                "attrs": [
+                  {
+                    "key": "token",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot.0000000"
+                  },
+                  {
+                    "key": "from",
+                    "value": "g1uzqhpyuus8zwvuaszwfv38f3actnz9ar5tg5ms"
+                  },
+                  {
+                    "key": "to",
+                    "value": ""
+                  },
+                  {
+                    "key": "value",
+                    "value": "245000000"
+                  }
+                ],
+                "pkg_path": "gno.land/p/nt/grc20/v0"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "7",
+                "fee_delta": "700ugnot",
+                "pkg_path": "gno.land/r/gnoland/wugnot"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]",
+            "Info": ""
+          },
+          "GasWanted": "13032188",
+          "GasUsed": "11848134"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": null,
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}

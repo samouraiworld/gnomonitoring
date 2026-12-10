@@ -1,0 +1,191 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "height": "1762628",
+    "results": {
+      "deliver_tx": [
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": "Cgo=",
+            "Events": [
+              {
+                "@type": "/bank.TransferEvent",
+                "from": "g1xlc07hqt7hxh2mcdkcv6023z22fgh4xka3rcks",
+                "to": "g16yy999j7rpflpmcqqzyrjwlqlay5w7nqxk0065",
+                "coins": "36070ugnot"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "Buy",
+                "attrs": [
+                  {
+                    "key": "trader",
+                    "value": "g1xlc07hqt7hxh2mcdkcv6023z22fgh4xka3rcks"
+                  },
+                  {
+                    "key": "series",
+                    "value": "C105-110@T0012"
+                  },
+                  {
+                    "key": "qty",
+                    "value": "1"
+                  },
+                  {
+                    "key": "cost",
+                    "value": "36070"
+                  }
+                ],
+                "pkg_path": "gno.land/r/g104l2lqxm5t8r57wswljhy9dzy3qw76em7l6e4j/lastcall/v1"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "5151",
+                "fee_delta": "515100ugnot",
+                "pkg_path": "gno.land/r/g104l2lqxm5t8r57wswljhy9dzy3qw76em7l6e4j/lastcall/v1"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]",
+            "Info": ""
+          },
+          "GasWanted": "50000000",
+          "GasUsed": "16428873"
+        },
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": "CgoKCg==",
+            "Events": [
+              {
+                "@type": "/tm.Event",
+                "type": "DCAPairPriceLimitUpdated",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g1lt7jpwadsg5qsujq4r049fx6ceuhcscqgwtw9q"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": ""
+                  },
+                  {
+                    "key": "inputToken",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot"
+                  },
+                  {
+                    "key": "outputToken",
+                    "value": "gno.land/r/gnoswap/gns.GNS"
+                  },
+                  {
+                    "key": "prevMinOutputPerInputX128",
+                    "value": "1220313702119523572216301162571570382312"
+                  },
+                  {
+                    "key": "minOutputPerInputX128",
+                    "value": "1220266064989644110070764383955156896105"
+                  },
+                  {
+                    "key": "updatedAt",
+                    "value": "1796924242"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/order/dca/impl/v0"
+              },
+              {
+                "@type": "/tm.Event",
+                "type": "DCAPairPriceLimitUpdated",
+                "attrs": [
+                  {
+                    "key": "prevAddr",
+                    "value": "g1lt7jpwadsg5qsujq4r049fx6ceuhcscqgwtw9q"
+                  },
+                  {
+                    "key": "prevRealm",
+                    "value": ""
+                  },
+                  {
+                    "key": "inputToken",
+                    "value": "gno.land/r/gnoswap/gns.GNS"
+                  },
+                  {
+                    "key": "outputToken",
+                    "value": "gno.land/r/gnoland/wugnot.wugnot"
+                  },
+                  {
+                    "key": "prevMinOutputPerInputX128",
+                    "value": "76858591458345933483976974954350121715"
+                  },
+                  {
+                    "key": "minOutputPerInputX128",
+                    "value": "76861591888177344732168956562596922011"
+                  },
+                  {
+                    "key": "updatedAt",
+                    "value": "1796924242"
+                  }
+                ],
+                "pkg_path": "gno.land/r/gnoswap/order/dca/impl/v0"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]\nmsg:1,success:true,log:,events:[]",
+            "Info": "\n"
+          },
+          "GasWanted": "42538329",
+          "GasUsed": "32721762"
+        },
+        {
+          "ResponseBase": {
+            "Error": null,
+            "Data": "KDE5MzUwMDAwIGludDY0KQoK",
+            "Events": [
+              {
+                "@type": "/bank.TransferEvent",
+                "from": "g1ypm5jf6zfdym0r3xh0s470vpf5a65kk9hcnnxn",
+                "to": "g1lmupr4g9j2peexecnm237u8gmtwl5yehpee5t8",
+                "coins": "19350000ugnot"
+              },
+              {
+                "@type": "/bank.TransferEvent",
+                "from": "g1lmupr4g9j2peexecnm237u8gmtwl5yehpee5t8",
+                "to": "g198gf7ug9saujpduka8av5wr472julqtl8klwyy",
+                "coins": "19350000ugnot"
+              },
+              {
+                "@type": "/tm.StorageDepositEvent",
+                "bytes_delta": "1572",
+                "fee_delta": "157200ugnot",
+                "pkg_path": "gno.land/r/g1clg66ctg04upf7tpaww5nmt0ymmuq0evm095h8/roundtab/v3"
+              }
+            ],
+            "Log": "msg:0,success:true,log:,events:[]",
+            "Info": ""
+          },
+          "GasWanted": "20000000",
+          "GasUsed": "7200907"
+        }
+      ],
+      "end_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        },
+        "ValidatorUpdates": null,
+        "ConsensusParams": null,
+        "Events": null
+      },
+      "begin_block": {
+        "ResponseBase": {
+          "Error": null,
+          "Data": null,
+          "Events": null,
+          "Log": "",
+          "Info": ""
+        }
+      }
+    }
+  }
+}
