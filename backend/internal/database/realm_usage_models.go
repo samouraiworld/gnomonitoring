@@ -3,8 +3,8 @@ package database
 import "time"
 
 // Realm usage tables (spec "realm usage", section 6). Every table is led by
-// chain_id and keyed by a composite primary key, which is also the conflict
-// target of the idempotent inserts in realm_usage.go.
+// chain_id and keyed by a composite primary key. The daily tables also carry
+// a (chain_id, pkg_path, day) index for the history of one realm.
 //
 // Raw tables (realm_msgs, realm_storage_events, realm_usage_blocks) keep
 // realm_usage_retention_raw_days of data; the hourly aggregator rolls them
@@ -91,9 +91,9 @@ func (RealmUsageBlock) TableName() string { return "realm_usage_blocks" }
 // and fees count every message attributed to the realm, package messages
 // included.
 type RealmUsageDaily struct {
-	ChainID         string    `gorm:"column:chain_id;primaryKey"`
-	Day             time.Time `gorm:"column:day;primaryKey;type:date"`
-	PkgPath         string    `gorm:"column:pkg_path;primaryKey"`
+	ChainID         string    `gorm:"column:chain_id;primaryKey;index:idx_realm_usage_daily_chain_pkg_day,priority:1"`
+	Day             time.Time `gorm:"column:day;primaryKey;type:date;index:idx_realm_usage_daily_chain_pkg_day,priority:3"`
+	PkgPath         string    `gorm:"column:pkg_path;primaryKey;index:idx_realm_usage_daily_chain_pkg_day,priority:2"`
 	Calls           int64     `gorm:"column:calls;not null"`
 	CallsFailed     int64     `gorm:"column:calls_failed;not null"`
 	DistinctCallers int64     `gorm:"column:distinct_callers;not null"`
@@ -112,9 +112,9 @@ func (RealmUsageDaily) TableName() string { return "realm_usage_daily" }
 // RealmCallerDaily counts one caller's calls and runs to one realm in one
 // UTC day. Caller addresses are admin-only (decision D3).
 type RealmCallerDaily struct {
-	ChainID string    `gorm:"column:chain_id;primaryKey"`
-	Day     time.Time `gorm:"column:day;primaryKey;type:date"`
-	PkgPath string    `gorm:"column:pkg_path;primaryKey"`
+	ChainID string    `gorm:"column:chain_id;primaryKey;index:idx_realm_callers_daily_chain_pkg_day,priority:1"`
+	Day     time.Time `gorm:"column:day;primaryKey;type:date;index:idx_realm_callers_daily_chain_pkg_day,priority:3"`
+	PkgPath string    `gorm:"column:pkg_path;primaryKey;index:idx_realm_callers_daily_chain_pkg_day,priority:2"`
 	Caller  string    `gorm:"column:caller;primaryKey"`
 	Calls   int64     `gorm:"column:calls;not null"`
 }
@@ -123,9 +123,9 @@ func (RealmCallerDaily) TableName() string { return "realm_callers_daily" }
 
 // RealmFuncDaily counts the calls to one realm function in one UTC day.
 type RealmFuncDaily struct {
-	ChainID  string    `gorm:"column:chain_id;primaryKey"`
-	Day      time.Time `gorm:"column:day;primaryKey;type:date"`
-	PkgPath  string    `gorm:"column:pkg_path;primaryKey"`
+	ChainID  string    `gorm:"column:chain_id;primaryKey;index:idx_realm_func_daily_chain_pkg_day,priority:1"`
+	Day      time.Time `gorm:"column:day;primaryKey;type:date;index:idx_realm_func_daily_chain_pkg_day,priority:3"`
+	PkgPath  string    `gorm:"column:pkg_path;primaryKey;index:idx_realm_func_daily_chain_pkg_day,priority:2"`
 	Func     string    `gorm:"column:func;primaryKey"`
 	Calls    int64     `gorm:"column:calls;not null"`
 	Failures int64     `gorm:"column:failures;not null"`

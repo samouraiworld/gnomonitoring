@@ -82,6 +82,11 @@ func TestRealmUsageMigration_EmptyDB(t *testing.T) {
 		require.Equal(t, want, key, "primary key of %s", table)
 	}
 
+	for _, idx := range []string{"idx_realm_usage_daily_chain_pkg_day", "idx_realm_callers_daily_chain_pkg_day", "idx_realm_func_daily_chain_pkg_day"} {
+		var def string
+		require.NoError(t, db.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?`, idx).Scan(&def).Error)
+		require.Contains(t, def, "(chain_id, pkg_path, day)", idx)
+	}
 	for _, idx := range []string{"idx_realm_msgs_chain_time", "idx_realm_storage_events_chain_time", "idx_realm_usage_blocks_chain_time"} {
 		var def string
 		require.NoError(t, db.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?`, idx).Scan(&def).Error)
@@ -389,27 +394,40 @@ func TestStoreRealmUsageBlock_HostileText(t *testing.T) {
 	require.Equal(t, int64(-1_000_000_000_000), bytes)
 }
 
-func TestStoreRealmUsageBlock_ReplayKeepsBlockTime(t *testing.T) {
+func TestStoreRealmUsageBlock_ReplayReplacesRows(t *testing.T) {
 	db := testoutils.NewTestDB(t)
-	first := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	rec := database.RealmUsageRecords{Msgs: []database.RealmMsg{callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 1, 1)}}
-	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 7, first, rec))
-	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 7, first.Add(48*time.Hour), rec))
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	first := database.RealmUsageRecords{
+		Msgs: []database.RealmMsg{
+			callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 1, 1),
+			{TxIndex: 0, MsgIndex: 1, MsgType: "unknown"},
+		},
+		Storage: []database.RealmStorageEvent{{TxIndex: 0, PkgPath: "gno.land/r/a", BytesDelta: 5}},
+	}
+	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 7, at, first))
+	// Decoded again (a decoder fix): the second message is now a call, the
+	// storage row is gone. The height holds exactly the new rows.
+	second := database.RealmUsageRecords{Msgs: []database.RealmMsg{
+		callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 1, 1),
+		callRow(0, 1, "gno.land/r/b", "G", "g1a", true, 1, 1),
+	}}
+	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 7, at, second))
+	var types []string
+	require.NoError(t, db.Raw(`SELECT msg_type FROM realm_msgs WHERE chain_id = ? AND height = 7 ORDER BY msg_index`, "gnoland-1").Scan(&types).Error)
+	require.Equal(t, []string{"call", "call"}, types)
+	require.Zero(t, countRows(t, db, "realm_storage_events", "gnoland-1"))
 
-	var block database.RealmUsageBlock
-	require.NoError(t, db.Where("chain_id = ? AND height = ?", "gnoland-1", 7).First(&block).Error)
-	require.True(t, block.BlockTime.Equal(first))
-	require.Error(t, database.StoreRealmUsageBlock(db, "gnoland-1", 8, time.Time{}, rec))
+	require.Error(t, database.StoreRealmUsageBlock(db, "gnoland-1", 8, time.Time{}, first))
 	require.Error(t, database.MarkRealmUsageBlockPending(db, "gnoland-1", 8, time.Time{}))
-	require.Error(t, database.StoreRealmUsageBlock(db, "gnoland-1", 8, time.Date(30000, 1, 1, 0, 0, 0, 0, time.UTC), rec))
+	require.Error(t, database.StoreRealmUsageBlock(db, "gnoland-1", 8, time.Date(30000, 1, 1, 0, 0, 0, 0, time.UTC), first))
 
 	// Pending then done with another time: the block row takes the time of
 	// the raw rows, so its day is rolled up and pruned with them.
-	require.NoError(t, database.MarkRealmUsageBlockPending(db, "gnoland-1", 9, first.Add(-time.Hour)))
-	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 9, first, rec))
-	block = database.RealmUsageBlock{} // First adds the primary key of a filled struct to the query
+	require.NoError(t, database.MarkRealmUsageBlockPending(db, "gnoland-1", 9, at.Add(-time.Hour)))
+	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 9, at, first))
+	var block database.RealmUsageBlock
 	require.NoError(t, db.Where("chain_id = ? AND height = ?", "gnoland-1", 9).First(&block).Error)
-	require.True(t, block.BlockTime.Equal(first))
+	require.True(t, block.BlockTime.Equal(at))
 	require.Equal(t, database.RealmUsageBlockDone, block.Status)
 }
 

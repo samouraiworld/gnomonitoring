@@ -97,10 +97,11 @@ func MarkRealmUsageBlockPending(db *gorm.DB, chainID string, height int64, block
 }
 
 // StoreRealmUsageBlock stores the records of one block and marks the height
-// done, in one transaction. It is idempotent: storing the same block again
-// changes nothing (raw rows are keyed by their position in the block and
-// inserted with ON CONFLICT DO NOTHING; the block row keeps its first
-// block_time; package heights only move forward). The ChainID, Height and
+// done, in one transaction. The raw rows of the height are replaced, so a
+// block decoded again (after a decoder fix, or a retry after a partial RPC
+// answer) overwrites the earlier rows; storing the same block again gives the
+// same rows. The block row is set done with the same block_time, and package
+// heights only move forward. The ChainID, Height and
 // BlockTime of every row are set here, and text and amounts are cleaned (see
 // cleanRealmText and clampRealmAmount).
 func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime time.Time, rec RealmUsageRecords) error {
@@ -130,6 +131,11 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 	}
 
 	err := db.Transaction(func(tx *gorm.DB) error {
+		for _, table := range []string{"realm_msgs", "realm_storage_events"} {
+			if err := tx.Exec(`DELETE FROM `+table+` WHERE chain_id = ? AND height = ?`, chainID, height).Error; err != nil {
+				return fmt.Errorf("replace %s: %w", table, err)
+			}
+		}
 		if len(msgs) > 0 {
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).
 				CreateInBatches(msgs, realmUsageInsertBatch).Error; err != nil {
@@ -147,13 +153,10 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 				return err
 			}
 		}
-		// A pending row becomes done with the block_time of the raw rows; a
-		// row already done keeps its first block_time on a replay (the raw
-		// rows, inserted with DO NOTHING, keep theirs too).
+		// The block row follows the raw rows: done, with their block_time.
 		if err := tx.Exec(`
 			INSERT INTO realm_usage_blocks (chain_id, height, block_time, status) VALUES (?, ?, ?, ?)
-			ON CONFLICT (chain_id, height) DO UPDATE SET status = excluded.status, block_time = excluded.block_time
-			WHERE realm_usage_blocks.status <> excluded.status`,
+			ON CONFLICT (chain_id, height) DO UPDATE SET status = excluded.status, block_time = excluded.block_time`,
 			chainID, height, blockTime, RealmUsageBlockDone).Error; err != nil {
 			return fmt.Errorf("upsert realm_usage_blocks: %w", err)
 		}
