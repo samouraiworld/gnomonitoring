@@ -463,6 +463,8 @@ func (f *headFollower) syncTo(db *gorm.DB, client chainquery.Client, chainID str
 			f.failedHeight, f.failedPasses = 0, 0
 			continue
 		}
+		// A successful fetch ends the run of failed passes on h.
+		f.failedHeight, f.failedPasses = 0, 0
 
 		participating := fb.participation(votingPower)
 		if err := SaveParticipation(db, chainID, h, participating, GetMonikerMap(chainID), fb.Time); err != nil {

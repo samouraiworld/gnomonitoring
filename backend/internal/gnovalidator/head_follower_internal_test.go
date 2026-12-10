@@ -328,3 +328,39 @@ func TestHeadFollower_SaveErrorRetriesTheHeight(t *testing.T) {
 	}
 	f.assertSavedOnce(100, 102)
 }
+
+func TestHeadFollower_SuccessfulFetchResetsFailedPasses(t *testing.T) {
+	f := newHeadFollowerFixture(t, "headfollower-fetchreset")
+	follower := newHeadFollower(102)
+	// Two failed fetch passes on 102, one under the give-up limit.
+	f.failures[102] = (headFollowerMaxFailedPasses - 1) * fetchBlockMaxAttempts
+	for i := 1; i < headFollowerMaxFailedPasses; i++ {
+		if f.pass(follower, 102) {
+			t.Fatalf("fetch-failure pass %d: want false", i)
+		}
+	}
+
+	// The fetch then succeeds but the save fails.
+	if err := f.db.Exec(`ALTER TABLE daily_participations RENAME TO daily_participations_off`).Error; err != nil {
+		t.Fatalf("rename table: %v", err)
+	}
+	if f.pass(follower, 102) {
+		t.Fatal("save-failure pass: want false")
+	}
+	if err := f.db.Exec(`ALTER TABLE daily_participations_off RENAME TO daily_participations`).Error; err != nil {
+		t.Fatalf("restore table: %v", err)
+	}
+
+	// One more failed fetch starts a new run: 102 must not be given up.
+	f.failures[102] = fetchBlockMaxAttempts
+	if f.pass(follower, 102) {
+		t.Fatal("new fetch-failure pass: want false")
+	}
+	if follower.next != 102 {
+		t.Fatalf("next = %d, want 102 (not given up)", follower.next)
+	}
+	if !f.pass(follower, 102) {
+		t.Fatal("final pass: want true")
+	}
+	f.assertSavedOnce(102, 102)
+}
