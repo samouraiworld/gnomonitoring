@@ -378,6 +378,15 @@ Entries are ordered newest-first within each section.
 
 ### Fixed
 
+- **The realtime loop fetches each block once** — after each pass the loop
+  kept the last processed height as its start, so the next pass fetched and
+  saved the head block again: about two `block` RPC calls per block (~35 per
+  minute on gnoland-1, ~17.7 after this fix). The loop now keeps the first
+  height not yet saved. A height whose fetch fails
+  is no longer skipped: the next pass retries it, and only after 3 failed
+  passes in a row does the loop leave it to the hourly gap repair. A new test
+  helper counts the fake RPC calls per method.
+
 - **GovDAO info notices follow the webhook's chain** — `SendInfoGovdao` (proposal
   ACCEPTED/REJECTED notices, and now halt notices) sent every chain's notice to
   every GovDAO webhook. It now sends to the webhooks set to that chain and to
