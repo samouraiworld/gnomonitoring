@@ -381,7 +381,14 @@ func CollectParticipation(ctx context.Context, db *gorm.DB, chainID string, clie
 				log.Printf("[monitor][%s] backfill [%d..%d] (gap=%d)", chainID, follower.next, stop, latest-follower.next)
 				if err := BackfillParallel(db, client, chainID, follower.next, stop, GetMonikerMap(chainID)); err != nil {
 					log.Printf("[monitor][%s] backfill error: %v", chainID, err)
-					// if backfill fails, do not block indefinitely
+					// Wait before the next attempt: a backfill that failed on
+					// its writes (database down) would otherwise restart at
+					// once, with hundreds of block calls each time.
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(10 * time.Second):
+					}
 				} else {
 					// jump directly to the end of the backfill
 					follower.skipTo(stop + 1)
