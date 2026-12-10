@@ -73,9 +73,12 @@ Entries are ordered newest-first within each section.
   results stay as before. `go mod tidy` also moves
   `prometheus/client_golang` to v1.23.0 and adds the modules gno v1.8.1 needs
   (`cosmos/ics23`, `cosmos/gogoproto`, `gtank/merlin`, OTLP trace exporter).
-  A smoke test decodes `status` and `block` answers captured from gnoland-1
-  through the pool and the gno HTTP client. `block_exporter/` is a separate
-  Go module with its own gno pin and is unchanged.
+  The OTLP trace exporter modules are raised from the v1.44.0 gno asks for
+  to v1.47.0, in line with the other OpenTelemetry modules, for GO-2026-6505.
+  The rehearsal mock services' real-client self-test follows the new client
+  interface. A smoke test decodes `status` and `block` answers captured from
+  gnoland-1 through the pool and the gno HTTP client. `block_exporter/` is a
+  separate Go module with its own gno pin and is unchanged.
 
 - **Dev chain runs the gno-validator-tools devnet** — the `gnoland-test/`
   devnet (compose file, bootstrap, genesis, entrypoint, templates, reinit) is

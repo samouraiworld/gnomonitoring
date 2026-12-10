@@ -647,30 +647,30 @@ func selfTest() error {
 	if err != nil {
 		return err
 	}
-	status, err := client.Status()
+	status, err := client.Status(context.Background(), nil)
 	if err != nil || status.SyncInfo.LatestBlockHeight != 110 {
 		return fmt.Errorf("real RPC status decoder: %v", err)
 	}
 	height := int64(109)
-	block, err := client.Block(&height)
+	block, err := client.Block(context.Background(), &height)
 	if err != nil || block.Block.Header.Height != height || len(block.Block.LastCommit.Precommits) != 3 {
 		return fmt.Errorf("real RPC block decoder: %v", err)
 	}
-	validators, err := client.Validators(&height)
+	validators, err := client.Validators(context.Background(), &height)
 	if err != nil || len(validators.Validators) != 3 {
 		return fmt.Errorf("real RPC validator decoder: %v", err)
 	}
-	query, err := client.ABCIQuery("vm/qeval", []byte("gno.land/r/gov/dao.proposals.GetProposal(701).Title()"))
+	query, err := client.ABCIQuery(context.Background(), "vm/qeval", []byte("gno.land/r/gov/dao.proposals.GetProposal(701).Title()"))
 	if err != nil || string(query.Response.Data) != "(\"Synthetic proposal\" string)" {
 		return fmt.Errorf("real ABCI data decoder: %v", err)
 	}
-	if _, err = client.NetInfo(); err != nil {
+	if _, err = client.NetInfo(context.Background()); err != nil {
 		return err
 	}
-	if _, err = client.ConsensusState(); err != nil {
+	if _, err = client.ConsensusState(context.Background()); err != nil {
 		return err
 	}
-	if _, err = client.DumpConsensusState(); err != nil {
+	if _, err = client.DumpConsensusState(context.Background()); err != nil {
 		return err
 	}
 	gql := httptest.NewServer(http.HandlerFunc(f.graphql))
