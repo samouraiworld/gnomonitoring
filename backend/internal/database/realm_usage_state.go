@@ -67,14 +67,23 @@ func touchRealmUsageDay(tx *gorm.DB, chainID string, blockTime time.Time) error 
 	return nil
 }
 
+// maxRealmPartialSpanDays caps the days one MarkRealmUsageDaysPartial call
+// writes, whatever block times an endpoint reported (older days are past
+// any retention anyway).
+const maxRealmPartialSpanDays = 3660
+
 // MarkRealmUsageDaysPartial marks every UTC day from the day of from to the
-// day of to (both included) as partial: some of its blocks were not counted.
+// day of to (both included, at most maxRealmPartialSpanDays days back from
+// to) as partial: some of its blocks were not counted.
 func MarkRealmUsageDaysPartial(db *gorm.DB, chainID string, from, to time.Time) error {
 	if chainID == "" || !validRealmBlockTime(from) || !validRealmBlockTime(to) {
 		return fmt.Errorf("MarkRealmUsageDaysPartial: invalid chain %q or days %s..%s", chainID, from, to)
 	}
 	if to.Before(from) {
 		from, to = to, from
+	}
+	if floor := to.AddDate(0, 0, -maxRealmPartialSpanDays); from.Before(floor) {
+		from = floor
 	}
 	err := db.Exec(`
 		INSERT INTO realm_usage_days (chain_id, day, needs_rollup, partial, sealed, pending_heights, complete)
@@ -84,6 +93,25 @@ func MarkRealmUsageDaysPartial(db *gorm.DB, chainID string, from, to time.Time) 
 		chainID, realmUsageDayOf(from), realmUsageDayOf(to)).Error
 	if err != nil {
 		return fmt.Errorf("MarkRealmUsageDaysPartial(%s): %w", chainID, err)
+	}
+	return nil
+}
+
+// MarkRealmUsageDayUncounted records that a block of the day of t was not
+// counted (dropped, or older than the raw window): the day becomes partial,
+// unless it is already complete (the block was then counted before).
+func MarkRealmUsageDayUncounted(db *gorm.DB, chainID string, t time.Time) error {
+	if chainID == "" || !validRealmBlockTime(t) {
+		return fmt.Errorf("MarkRealmUsageDayUncounted: invalid chain %q or time %s", chainID, t)
+	}
+	err := db.Exec(`
+		INSERT INTO realm_usage_days (chain_id, day, needs_rollup, partial, sealed, pending_heights, complete)
+		VALUES (?, CAST(? AS date), false, true, false, 0, false)
+		ON CONFLICT (chain_id, day) DO UPDATE SET partial = true
+		WHERE NOT realm_usage_days.complete`,
+		chainID, realmUsageDayOf(t)).Error
+	if err != nil {
+		return fmt.Errorf("MarkRealmUsageDayUncounted(%s): %w", chainID, err)
 	}
 	return nil
 }
@@ -174,10 +202,12 @@ func DisableRealmUsageChain(db *gorm.DB, chainID string, height int64, at time.T
 }
 
 // ListRealmUsagePending returns up to limit pending heights of chainID with
-// a block time at or after since, lowest height first.
-func ListRealmUsagePending(db *gorm.DB, chainID string, since time.Time, limit int) ([]RealmUsageBlock, error) {
+// a block time from since to until, lowest height first, without their
+// transactions.
+func ListRealmUsagePending(db *gorm.DB, chainID string, since, until time.Time, limit int) ([]RealmUsageBlock, error) {
 	var rows []RealmUsageBlock
-	err := db.Where("chain_id = ? AND status = ? AND block_time >= ?", chainID, RealmUsageBlockPending, since.UTC()).
+	err := db.Select("chain_id", "height", "block_time", "status").
+		Where("chain_id = ? AND status = ? AND block_time >= ? AND block_time <= ?", chainID, RealmUsageBlockPending, since.UTC(), until.UTC()).
 		Order("height").Limit(limit).Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("ListRealmUsagePending(%s): %w", chainID, err)

@@ -604,18 +604,17 @@ func ReconcileGaps(ctx context.Context, db *gorm.DB, chainID string, client chai
 	reconcileOnce := func() {
 		since := time.Now().UTC().AddDate(0, 0, -lookbackDays)
 		missing, err := database.FindMissingHeights(db, chainID, since)
-		switch {
-		case err != nil:
+		if err != nil {
 			log.Printf("[monitor][%s] reconcile: FindMissingHeights error: %v", chainID, err)
-		case len(missing) > 0:
-			log.Printf("[monitor][%s] reconcile: found %d missing heights, backfilling", chainID, len(missing))
-			if err := BackfillHeights(db, client, chainID, missing, GetMonikerMap(chainID)); err != nil {
-				log.Printf("[monitor][%s] reconcile: backfill error: %v", chainID, err)
-			}
+			return
 		}
-		// Realm usage heights left pending (block_results failed, queue
-		// full, restart), within the raw window.
-		repairRealmUsagePending(ctx, chainID)
+		if len(missing) == 0 {
+			return
+		}
+		log.Printf("[monitor][%s] reconcile: found %d missing heights, backfilling", chainID, len(missing))
+		if err := BackfillHeights(db, client, chainID, missing, GetMonikerMap(chainID)); err != nil {
+			log.Printf("[monitor][%s] reconcile: backfill error: %v", chainID, err)
+		}
 	}
 
 	go func() {

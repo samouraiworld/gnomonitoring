@@ -60,8 +60,9 @@ func TestBlockResultsRaw_FailsOverAndKeepsResultRaw(t *testing.T) {
 	if s, _ := seen.Load().(string); s != `block_results {"height":"42"}` {
 		t.Fatalf("request: %q", s)
 	}
-	if pool.ActiveEndpoint() != up.URL {
-		t.Fatalf("active endpoint %s, want %s", pool.ActiveEndpoint(), up.URL)
+	// A quiet call: the active endpoint does not move.
+	if pool.ActiveEndpoint() != down.URL {
+		t.Fatalf("active endpoint %s, want %s", pool.ActiveEndpoint(), down.URL)
 	}
 }
 
@@ -78,6 +79,22 @@ func TestBlockResultsRaw_ChainErrorDoesNotRotate(t *testing.T) {
 	}
 	if firstHits.Load() != 1 || secondHits.Load() != 0 {
 		t.Fatalf("hits: first %d, second %d; want 1 and 0", firstHits.Load(), secondHits.Load())
+	}
+}
+
+// TestBlockResultsRaw_AllDownIsQuiet: realm usage failing on every endpoint
+// never reports an outage to the observer.
+func TestBlockResultsRaw_AllDownIsQuiet(t *testing.T) {
+	var hits atomic.Int32
+	down := rawServer(t, http.StatusBadGateway, func(json.RawMessage) string { return "bad gateway" }, &hits, nil)
+	var events atomic.Int32
+	pool := New([]string{down.URL}, WithObserver(func(Event, string, error) { events.Add(1) }))
+	_, err := pool.BlockResultsRaw(context.Background(), 1)
+	if !errors.Is(err, ErrAllEndpointsFailed) {
+		t.Fatalf("err = %v, want ErrAllEndpointsFailed", err)
+	}
+	if events.Load() != 0 {
+		t.Fatalf("observer got %d events, want 0", events.Load())
 	}
 }
 

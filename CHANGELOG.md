@@ -194,17 +194,24 @@ Entries are ordered newest-first within each section.
   with transactions costs one raw `block_results` call, made by a per-chain
   worker limited to 5 calls per second; the block call is the one
   participation already makes, a block without transactions costs nothing,
-  and no VM query is made. Participation never waits on realm usage. Counting
-  starts at the first realtime height seen with the flag on (no history
-  import). A height whose `block_results` fails stays `pending` and the hourly
-  gap repair retries it within the raw window (one `block` and one
-  `block_results` call each). Two new tables: `realm_usage_chains` (enable
-  and disable heights) and `realm_usage_days` (per chain and day: the queue of
-  days to roll up again, pending heights, partial, sealed and complete). The
-  hourly rollup now rebuilds only queued days; the prune seals days before the
-  raw cutoff and marks partial the days of pending heights it drops. The admin
-  "purge all chain data" action also deletes the two tables' rows and the
-  chain's flag. With the flag off nothing changes: no RPC call, no write.
+  and no VM query is made. Participation never waits on realm usage: the
+  block path only hands the block to a bounded per-chain queue, and a full
+  queue marks the day partial instead of blocking. Counting starts at the
+  first realtime height seen with the flag on (no history import). A height
+  whose `block_results` fails stays `pending` with its transactions kept, and
+  an hourly repair pass retries it within the raw window with one
+  `block_results` call (no new `block` call). These calls do not rotate the
+  active RPC endpoint and do not raise the all-endpoints-down alert; a raw
+  answer is capped at 64 MiB. Two new tables: `realm_usage_chains` (enable
+  and disable heights) and `realm_usage_days` (per chain and day: the queue
+  of days to roll up again, pending heights, partial, sealed and complete). A
+  day is complete only once settled (2 hours after its end), with no pending
+  height, not partial, and no hole in its participation heights. The hourly
+  rollup now rebuilds only queued days; the prune seals days before the raw
+  cutoff and marks partial the days of pending heights it drops. The admin
+  "purge all chain data" action waits for the chain's realm usage worker to
+  stop, then also deletes the two tables' rows and the chain's flag. With the
+  flag off nothing changes: no RPC call, no write.
 
 - **Realm usage storage (internal, nothing writes yet)** — seven new tables,
   created by `AutoMigrate` on startup, each led by `chain_id`: raw rows

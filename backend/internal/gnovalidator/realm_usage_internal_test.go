@@ -129,16 +129,13 @@ func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
 }
 
 // startRunner registers a fresh runner, loading the enable state from the
-// database as StartRealmUsage does (a restart).
+// database as StartRealmUsage does (a restart). Its goroutines are not
+// started: drain and repair run their work in the test goroutine.
 func (f *realmUsageFixture) startRunner() {
 	f.t.Helper()
 	r := newRealmUsageRunner(f.db, f.chainID, f.client)
 	r.limiter = rate.NewLimiter(rate.Inf, 1)
-	row, err := database.GetRealmUsageChain(f.db, f.chainID)
-	require.NoError(f.t, err)
-	if row != nil && row.DisabledAt == nil {
-		r.enabled, r.enabledHeight = true, row.EnabledHeight
-	}
+	r.loadState()
 	realmUsageRunnersMu.Lock()
 	realmUsageRunners[f.chainID] = r
 	realmUsageRunnersMu.Unlock()
@@ -158,23 +155,46 @@ func (f *realmUsageFixture) setTxs(h int64, txs []bfttypes.Tx) {
 	f.txs[h] = txs
 }
 
+func (f *realmUsageFixture) setResultsErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resultsErr = err
+}
+
 // sync runs the realtime loop over from..to.
 func (f *realmUsageFixture) sync(from, to int64) {
 	f.t.Helper()
 	require.True(f.t, newHeadFollower(from).syncTo(f.db, f.client, f.chainID, to, nil))
 }
 
-// drain runs every queued job, as the worker does.
+// drain runs, in order, everything intake holds, then everything the worker
+// queue holds, as the runner's goroutines do.
 func (f *realmUsageFixture) drain() {
 	f.t.Helper()
+	r := f.runner
 	for {
 		select {
-		case j := <-f.runner.queue:
-			f.runner.processSafe(context.Background(), j)
+		case ev := <-r.intake:
+			r.handleSafe(ev)
+			r.flushUncounted()
+			continue
 		default:
-			return
 		}
+		select {
+		case h := <-r.queue:
+			_ = r.processSafe(context.Background(), h)
+			r.release(h)
+			continue
+		default:
+		}
+		r.flushUncounted() // intake's minute ticker
+		return
 	}
+}
+
+func (f *realmUsageFixture) repair() int {
+	f.t.Helper()
+	return f.runner.repairPass(context.Background())
 }
 
 func (f *realmUsageFixture) blockStatus() map[int64]string {
@@ -203,6 +223,16 @@ func (f *realmUsageFixture) participationRows(h int64) int64 {
 	return n
 }
 
+func (f *realmUsageFixture) dayState(t time.Time) (database.RealmUsageDay, bool) {
+	f.t.Helper()
+	days, err := database.GetRealmUsageDays(f.db, f.chainID, t, t)
+	require.NoError(f.t, err)
+	if len(days) == 0 {
+		return database.RealmUsageDay{}, false
+	}
+	return days[0], true
+}
+
 // TestRealmUsageHardRule is the hard rule of spec section 5: a block with N
 // transactions touching M realms costs exactly 1 block call and 1
 // block_results call (0 when N = 0), and never an abci_query.
@@ -214,6 +244,7 @@ func TestRealmUsageHardRule(t *testing.T) {
 				f := newRealmUsageFixture(t, chainID)
 				setRealmUsageFlag(t, chainID, true)
 				f.sync(9, 9) // first realtime block with the flag on: enable height 9
+				f.drain()
 				const h = 10
 				f.setTxs(h, callTxs(t, n, m))
 				f.fake.calls.reset()
@@ -233,6 +264,7 @@ func TestRealmUsageHardRule(t *testing.T) {
 				require.Equal(t, int64(min(n, m)), f.count(`SELECT COUNT(DISTINCT pkg_path) FROM realm_msgs WHERE chain_id = ?`))
 				if n > 0 {
 					require.Equal(t, map[int64]string{h: database.RealmUsageBlockDone}, f.blockStatus())
+					require.Zero(t, f.count(`SELECT COUNT(*) FROM realm_usage_blocks WHERE chain_id = ? AND txs IS NOT NULL`))
 				} else {
 					require.Empty(t, f.blockStatus())
 				}
@@ -241,6 +273,9 @@ func TestRealmUsageHardRule(t *testing.T) {
 	}
 }
 
+// TestRealmUsageDoubleProcessingIsIdempotent: a height seen again (realtime
+// pass after a restart, backfill) costs no new call once done, and decoding
+// it again gives the same rows.
 func TestRealmUsageDoubleProcessingIsIdempotent(t *testing.T) {
 	f := newRealmUsageFixture(t, "rup-idem")
 	setRealmUsageFlag(t, f.chainID, true)
@@ -255,30 +290,34 @@ func TestRealmUsageDoubleProcessingIsIdempotent(t *testing.T) {
 	first := dump()
 	require.Len(t, first, 4)
 
-	// The same block again: realtime pass after a restart, then a backfill.
 	f.sync(5, 5)
 	f.drain()
 	require.NoError(t, BackfillHeights(f.db, f.client, f.chainID, []int64{5}, GetMonikerMap(f.chainID)))
 	f.drain()
+	require.Equal(t, 1, f.fake.calls.count("block_results"))
+
+	// Processed again (a decoder fix replays a height): same rows.
+	require.NoError(t, f.db.Exec(`UPDATE realm_usage_blocks SET status = 'pending' WHERE chain_id = ?`, f.chainID).Error)
+	require.Equal(t, 1, f.repair())
 	require.Equal(t, first, dump())
 	require.Equal(t, map[int64]string{5: database.RealmUsageBlockDone}, f.blockStatus())
-	require.Equal(t, 3, f.fake.calls.count("block_results"))
+	require.Equal(t, 2, f.fake.calls.count("block_results"))
 }
 
 func TestRealmUsageFailureLeavesParticipationAlone(t *testing.T) {
 	f := newRealmUsageFixture(t, "rup-fail")
 	setRealmUsageFlag(t, f.chainID, true)
-	f.resultsErr = errFakeRPC
+	f.setResultsErr(errFakeRPC)
 	f.setTxs(7, callTxs(t, 2, 1))
 	f.setTxs(8, callTxs(t, 1, 1))
 
 	f.sync(7, 8)
-	// The realtime loop saved participation and made no block_results call
-	// itself: the worker does, later.
+	// The realtime loop saved participation and neither called
+	// block_results nor wrote anything for realm usage: intake does, later.
 	require.Zero(t, f.fake.calls.count("block_results"))
+	require.Empty(t, f.blockStatus())
 	require.Equal(t, int64(1), f.participationRows(7))
 	require.Equal(t, int64(1), f.participationRows(8))
-	require.Equal(t, map[int64]string{7: database.RealmUsageBlockPending, 8: database.RealmUsageBlockPending}, f.blockStatus())
 
 	f.drain()
 	require.Equal(t, 2, f.fake.calls.count("block_results"))
@@ -294,7 +333,7 @@ func TestRealmUsageFlagOffMakesNoCall(t *testing.T) {
 	f.drain()
 	require.NoError(t, BackfillHeights(f.db, f.client, f.chainID, []int64{3}, GetMonikerMap(f.chainID)))
 	f.drain()
-	require.Zero(t, repairRealmUsagePending(context.Background(), f.chainID))
+	require.Zero(t, f.repair())
 
 	require.Zero(t, f.fake.calls.count("block_results"))
 	require.Equal(t, 5, f.fake.calls.count("block"))
@@ -303,22 +342,44 @@ func TestRealmUsageFlagOffMakesNoCall(t *testing.T) {
 	require.Zero(t, f.count(`SELECT COUNT(*) FROM realm_usage_days WHERE chain_id = ?`))
 }
 
+// TestRealmUsageFlagOffStopsQueuedWork: blocks already handed to realm
+// usage make no call once the flag goes off; their day is partial.
+func TestRealmUsageFlagOffStopsQueuedWork(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-offq")
+	setRealmUsageFlag(t, f.chainID, true)
+	f.sync(1, 1)
+	f.drain()
+	f.setTxs(2, callTxs(t, 1, 1))
+	f.setTxs(3, callTxs(t, 1, 1))
+	f.sync(2, 2)
+	f.drain() // 2 done
+	f.sync(3, 3)
+	setRealmUsageFlag(t, f.chainID, false)
+	f.drain()
+	require.Zero(t, f.repair())
+	require.Equal(t, 1, f.fake.calls.count("block_results"))
+	require.Equal(t, map[int64]string{2: database.RealmUsageBlockDone}, f.blockStatus())
+	day, ok := f.dayState(f.ts)
+	require.True(t, ok)
+	require.True(t, day.Partial)
+}
+
 // TestRealmUsageRestartKeepsPending: heights left pending survive a restart,
-// the catch-up backfill counts heights since the enable height, and the gap
-// repair resolves the pending ones.
+// the catch-up backfill counts heights since the enable height, and the
+// repair resolves the pending ones from their kept transactions, with no
+// block call.
 func TestRealmUsageRestartKeepsPending(t *testing.T) {
 	f := newRealmUsageFixture(t, "rup-restart")
 	setRealmUsageFlag(t, f.chainID, true)
 	f.setTxs(20, callTxs(t, 1, 1))
 	f.setTxs(21, callTxs(t, 2, 2))
-	f.resultsErr = errFakeRPC
+	f.setResultsErr(errFakeRPC)
 	f.sync(20, 21)
 	f.drain()
 	require.Equal(t, map[int64]string{20: database.RealmUsageBlockPending, 21: database.RealmUsageBlockPending}, f.blockStatus())
 
-	// Restart: a new runner reads the enable height back; heights queued
-	// but not processed are lost from memory, not from the database.
-	f.resultsErr = nil
+	// Restart: a new runner reads the enable height back.
+	f.setResultsErr(nil)
 	f.startRunner()
 	require.True(t, f.runner.enabled)
 	require.Equal(t, int64(20), f.runner.enabledHeight)
@@ -330,8 +391,8 @@ func TestRealmUsageRestartKeepsPending(t *testing.T) {
 	f.drain()
 
 	before := f.fake.calls.count("block")
-	require.Equal(t, 2, repairRealmUsagePending(context.Background(), f.chainID))
-	require.Equal(t, before+2, f.fake.calls.count("block"))
+	require.Equal(t, 2, f.repair())
+	require.Equal(t, before, f.fake.calls.count("block"))
 	require.Equal(t, map[int64]string{
 		20: database.RealmUsageBlockDone, 21: database.RealmUsageBlockDone, 22: database.RealmUsageBlockDone,
 	}, f.blockStatus())
@@ -347,6 +408,7 @@ func TestRealmUsageEnableDisable(t *testing.T) {
 	f.sync(1, 2) // off: nothing
 	setRealmUsageFlag(t, f.chainID, true)
 	f.sync(3, 4) // on from 3
+	f.drain()
 	setRealmUsageFlag(t, f.chainID, false)
 	f.sync(5, 6) // off from 5
 	f.drain()
@@ -370,43 +432,93 @@ func TestRealmUsageEnableDisable(t *testing.T) {
 	require.Nil(t, row.DisabledAt)
 
 	// The enable day is partial: blocks before the enable are not counted.
-	days, err := database.GetRealmUsageDays(f.db, f.chainID, f.ts, f.ts)
-	require.NoError(t, err)
-	require.Len(t, days, 1)
-	require.True(t, days[0].Partial)
+	day, ok := f.dayState(f.ts)
+	require.True(t, ok)
+	require.True(t, day.Partial)
 }
 
 func TestRealmUsageQueueFullLeavesPending(t *testing.T) {
 	f := newRealmUsageFixture(t, "rup-full")
 	setRealmUsageFlag(t, f.chainID, true)
-	f.runner.queue = make(chan realmUsageJob, 1)
+	f.runner.queue = make(chan int64, 1)
 	for h := int64(1); h <= 3; h++ {
 		f.setTxs(h, callTxs(t, 1, 1))
 	}
 	f.sync(1, 3)
-	require.Len(t, f.runner.queue, 1)
 	f.drain()
 	require.Equal(t, map[int64]string{
 		1: database.RealmUsageBlockDone, 2: database.RealmUsageBlockPending, 3: database.RealmUsageBlockPending,
 	}, f.blockStatus())
-	require.Equal(t, 2, repairRealmUsagePending(context.Background(), f.chainID))
+	blocks := f.fake.calls.count("block")
+	require.Equal(t, 2, f.repair())
 	require.Equal(t, 3, f.fake.calls.count("block_results"))
+	require.Equal(t, blocks, f.fake.calls.count("block"))
+}
+
+// TestRealmUsageIntakeFullMarksDayPartial: a block intake cannot take is
+// not counted, and its day says so; the participation loop never waits.
+func TestRealmUsageIntakeFullMarksDayPartial(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-intake")
+	setRealmUsageFlag(t, f.chainID, true)
+	f.sync(1, 1)
+	f.drain()
+	f.runner.intake = make(chan realmUsageEvent, 1)
+	f.setTxs(2, callTxs(t, 1, 1))
+	f.setTxs(3, callTxs(t, 1, 1))
+	f.sync(2, 3)
+	require.Equal(t, int64(1), f.participationRows(3))
+	f.drain()
+	require.Equal(t, map[int64]string{2: database.RealmUsageBlockDone}, f.blockStatus())
+	day, ok := f.dayState(f.ts)
+	require.True(t, ok)
+	require.True(t, day.Partial)
 }
 
 func TestRealmUsageSkipsBlocksOlderThanRawWindow(t *testing.T) {
 	f := newRealmUsageFixture(t, "rup-old")
 	setRealmUsageFlag(t, f.chainID, true)
 	f.sync(1, 1)
+	f.drain()
 	f.ts = time.Now().UTC().AddDate(0, 0, -30)
 	f.setTxs(2, callTxs(t, 1, 1))
 	require.NoError(t, BackfillHeights(f.db, f.client, f.chainID, []int64{2}, GetMonikerMap(f.chainID)))
 	f.drain()
 	require.Zero(t, f.fake.calls.count("block_results"))
 	require.Empty(t, f.blockStatus())
-	days, err := database.GetRealmUsageDays(f.db, f.chainID, f.ts, f.ts)
-	require.NoError(t, err)
-	require.Len(t, days, 1)
-	require.True(t, days[0].Partial)
+	day, ok := f.dayState(f.ts)
+	require.True(t, ok)
+	require.True(t, day.Partial)
+}
+
+func TestRealmUsageSkipsBlocksInTheFuture(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-future")
+	setRealmUsageFlag(t, f.chainID, true)
+	f.sync(1, 1)
+	f.drain()
+	f.ts = time.Now().UTC().AddDate(5, 0, 0)
+	f.setTxs(2, callTxs(t, 1, 1))
+	f.sync(2, 2)
+	f.drain()
+	require.Zero(t, f.fake.calls.count("block_results"))
+	require.Empty(t, f.blockStatus())
+	_, ok := f.dayState(f.ts)
+	require.False(t, ok)
+}
+
+// TestRealmUsageWrongHeightStaysPending: a block_results answer for another
+// height is refused.
+func TestRealmUsageWrongHeightStaysPending(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-height")
+	setRealmUsageFlag(t, f.chainID, true)
+	f.fake.blockResultsFunc = func(height int64) ([]byte, error) {
+		return []byte(`{"results":{"deliver_tx":[{"ResponseBase":{"Error":null}}]}}`), nil
+	}
+	f.setTxs(4, callTxs(t, 1, 1))
+	f.sync(4, 4)
+	f.drain()
+	require.Equal(t, map[int64]string{4: database.RealmUsageBlockPending}, f.blockStatus())
+	require.Error(t, checkBlockResultsHeight([]byte(`{"height":"5"}`), 4))
+	require.NoError(t, checkBlockResultsHeight([]byte(`{"height":"4"}`), 4))
 }
 
 // TestRealmUsageRateLimit: the worker makes at most
@@ -414,11 +526,11 @@ func TestRealmUsageSkipsBlocksOlderThanRawWindow(t *testing.T) {
 func TestRealmUsageRateLimit(t *testing.T) {
 	f := newRealmUsageFixture(t, "rup-rate")
 	setRealmUsageFlag(t, f.chainID, true)
-	f.runner.limiter = rate.NewLimiter(rate.Limit(realmUsageCallsPerSecond), 1)
 	for h := int64(1); h <= 11; h++ {
 		f.setTxs(h, callTxs(t, 1, 1))
 	}
 	f.sync(1, 11)
+	f.runner.limiter = rate.NewLimiter(rate.Limit(realmUsageCallsPerSecond), 1)
 	start := time.Now()
 	f.drain()
 	elapsed := time.Since(start)
@@ -427,15 +539,26 @@ func TestRealmUsageRateLimit(t *testing.T) {
 	require.GreaterOrEqual(t, elapsed, 1900*time.Millisecond)
 }
 
-func TestRealmUsageWorkerStopsWithContext(t *testing.T) {
-	f := newRealmUsageFixture(t, "rup-ctx")
+// TestRealmUsageRunnerEndToEnd runs the real goroutines: a block reaches
+// done without the test driving anything, and the runner stops with ctx.
+func TestRealmUsageRunnerEndToEnd(t *testing.T) {
+	f := newRealmUsageFixture(t, "rup-e2e")
+	setRealmUsageFlag(t, f.chainID, true)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	StartRealmUsage(ctx, f.db, f.chainID, f.client)
-	require.NotNil(t, getRealmUsageRunner(f.chainID))
+	getRealmUsageRunner(f.chainID).limiter = rate.NewLimiter(rate.Inf, 1)
+	f.setTxs(2, callTxs(t, 2, 2))
+	f.sync(1, 2)
+	require.Eventually(t, func() bool {
+		return f.blockStatus()[2] == database.RealmUsageBlockDone
+	}, 5*time.Second, 20*time.Millisecond)
+
 	cancel()
-	require.Eventually(t, func() bool { return getRealmUsageRunner(f.chainID) == nil }, 2*time.Second, 10*time.Millisecond)
+	require.True(t, WaitRealmUsageStopped(f.chainID, 5*time.Second))
+	require.Nil(t, getRealmUsageRunner(f.chainID))
 	// No runner: blocks are ignored.
-	observeRealmUsage(f.chainID, 1, fetchedBlock{Txs: callTxs(t, 1, 1), Time: f.ts}, true)
-	require.Zero(t, f.fake.calls.count("block_results"))
+	observeRealmUsage(f.chainID, 3, fetchedBlock{Txs: callTxs(t, 1, 1), Time: f.ts}, true)
+	require.Equal(t, 1, f.fake.calls.count("block_results"))
 	require.True(t, errors.Is(ctx.Err(), context.Canceled))
 }

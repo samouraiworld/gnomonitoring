@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -83,25 +84,90 @@ type RealmUsageRecords struct {
 }
 
 // MarkRealmUsageBlockPending records a height with transactions whose
-// records are not stored yet. A height already recorded, pending or done,
-// is left unchanged. A new pending height queues its day for a rollup, which
-// counts it in the day's pending heights.
+// records are not stored yet, without its transactions. See
+// QueueRealmUsageBlock.
 func MarkRealmUsageBlockPending(db *gorm.DB, chainID string, height int64, blockTime time.Time) error {
+	_, err := QueueRealmUsageBlock(db, chainID, height, blockTime, nil)
+	return err
+}
+
+// maxRealmTxsBytes caps the transactions kept with a pending height. A
+// larger block is kept without them: its retry fetches the block again.
+const maxRealmTxsBytes = 16 << 20
+
+// QueueRealmUsageBlock records a height with transactions whose records are
+// not stored yet, and keeps txs with it (when they fit maxRealmTxsBytes) so
+// a retry needs only block_results. It returns the status of the height:
+// RealmUsageBlockDone when it was already stored (left unchanged), else
+// RealmUsageBlockPending. A pending height without transactions gets them.
+// A new pending height queues its day for a rollup, which counts it in the
+// day's pending heights.
+func QueueRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime time.Time, txs [][]byte) (string, error) {
 	if chainID == "" || height <= 0 || !validRealmBlockTime(blockTime) {
-		return fmt.Errorf("MarkRealmUsageBlockPending: invalid chain %q, height %d or block time %s", chainID, height, blockTime)
+		return "", fmt.Errorf("QueueRealmUsageBlock: invalid chain %q, height %d or block time %s", chainID, height, blockTime)
 	}
-	row := RealmUsageBlock{ChainID: chainID, Height: height, BlockTime: blockTime.UTC(), Status: RealmUsageBlockPending}
-	err := db.Transaction(func(tx *gorm.DB) error {
-		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
-		if res.Error != nil || res.RowsAffected == 0 {
-			return res.Error
+	var encoded []byte
+	if len(txs) > 0 {
+		size := 0
+		for _, t := range txs {
+			size += len(t)
 		}
-		return touchRealmUsageDay(tx, chainID, row.BlockTime)
+		if size <= maxRealmTxsBytes {
+			var err error
+			if encoded, err = json.Marshal(txs); err != nil {
+				return "", fmt.Errorf("QueueRealmUsageBlock(%s, %d): encode txs: %w", chainID, height, err)
+			}
+		}
+	}
+	status := RealmUsageBlockDone
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var rows []struct {
+			Inserted bool
+		}
+		// No row back: the height is done. xmax = 0 tells an insert from an
+		// update of a pending row.
+		if err := tx.Raw(`
+			INSERT INTO realm_usage_blocks (chain_id, height, block_time, status, txs) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (chain_id, height) DO UPDATE SET txs = COALESCE(realm_usage_blocks.txs, excluded.txs)
+			WHERE realm_usage_blocks.status = ?
+			RETURNING (xmax = 0) AS inserted`,
+			chainID, height, blockTime.UTC(), RealmUsageBlockPending, encoded, RealmUsageBlockPending).Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		status = RealmUsageBlockPending
+		if !rows[0].Inserted {
+			return nil
+		}
+		return touchRealmUsageDay(tx, chainID, blockTime)
 	})
 	if err != nil {
-		return fmt.Errorf("MarkRealmUsageBlockPending(%s, %d): %w", chainID, height, err)
+		return "", fmt.Errorf("QueueRealmUsageBlock(%s, %d): %w", chainID, height, err)
 	}
-	return nil
+	return status, nil
+}
+
+// GetRealmUsagePendingBlock returns a pending height of chainID with its
+// kept transactions (nil when none were kept). ok is false when the height
+// is not pending (unknown or done).
+func GetRealmUsagePendingBlock(db *gorm.DB, chainID string, height int64) (blockTime time.Time, txs [][]byte, ok bool, err error) {
+	var rows []RealmUsageBlock
+	if err = db.Where("chain_id = ? AND height = ? AND status = ?", chainID, height, RealmUsageBlockPending).
+		Limit(1).Find(&rows).Error; err != nil {
+		return time.Time{}, nil, false, fmt.Errorf("GetRealmUsagePendingBlock(%s, %d): %w", chainID, height, err)
+	}
+	if len(rows) == 0 {
+		return time.Time{}, nil, false, nil
+	}
+	if len(rows[0].Txs) > 0 {
+		if json.Unmarshal(rows[0].Txs, &txs) != nil {
+			// Unreadable: the caller fetches the block instead.
+			txs = nil
+		}
+	}
+	return rows[0].BlockTime, txs, true, nil
 }
 
 // StoreRealmUsageBlock stores the records of one block and marks the height
@@ -164,7 +230,7 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 		// The block row follows the raw rows: done, with their block_time.
 		if err := tx.Exec(`
 			INSERT INTO realm_usage_blocks (chain_id, height, block_time, status) VALUES (?, ?, ?, ?)
-			ON CONFLICT (chain_id, height) DO UPDATE SET status = excluded.status, block_time = excluded.block_time`,
+			ON CONFLICT (chain_id, height) DO UPDATE SET status = excluded.status, block_time = excluded.block_time, txs = NULL`,
 			chainID, height, blockTime, RealmUsageBlockDone).Error; err != nil {
 			return fmt.Errorf("upsert realm_usage_blocks: %w", err)
 		}
@@ -315,17 +381,28 @@ var rollupRealmUsageDailyQuery = `
 	  GROUP BY pkg_path
 	) s ON s.pkg_path = m.pkg_path`
 
+// rollupRealmUsageDayStateQuery records the state of a day after its
+// rebuild. Complete needs: not partial, not queued again meanwhile, no
+// pending height, the day settled (RealmUsageSettleDelay after its end), and
+// no hole between the lowest and highest participation heights of the day
+// (a height participation never stored was never seen by realm usage
+// either; holes at the day's edges are not detected). A day not settled yet
+// stays queued, so a later rollup decides.
 const rollupRealmUsageDayStateQuery = `
 	WITH p AS (
 	  SELECT COUNT(*) AS n FROM realm_usage_blocks
 	  WHERE chain_id = @chain AND status = @pending AND block_time >= @start AND block_time < @end
+	), g AS (
+	  SELECT COUNT(DISTINCT block_height) = MAX(block_height) - MIN(block_height) + 1 AS gap_free
+	  FROM daily_participations
+	  WHERE chain_id = @chain AND date >= @start AND date < @end
 	)
 	UPDATE realm_usage_days SET
-	  needs_rollup = false,
 	  pending_heights = p.n,
-	  complete = NOT partial AND p.n = 0,
+	  complete = NOT partial AND NOT needs_rollup AND p.n = 0 AND @settled AND COALESCE(g.gap_free, false),
+	  needs_rollup = needs_rollup OR NOT @settled,
 	  rolled_up_at = now()
-	FROM p
+	FROM p, g
 	WHERE chain_id = @chain AND day = CAST(@day AS date)`
 
 const rollupRealmCallersDailyQuery = `
@@ -383,7 +460,7 @@ func RollupRealmUsage(db *gorm.DB, chainID string, now time.Time, rawDays int) e
 	for _, d := range days {
 		start, err := time.Parse("2006-01-02", d)
 		if err == nil {
-			err = rollupRealmUsageDay(db, chainID, start)
+			err = rollupRealmUsageDay(db, chainID, start, now)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("RollupRealmUsage(%s, %s): %w", chainID, d, err))
@@ -411,16 +488,63 @@ const (
 	realmUsageRollupLockTimeout      = "10s"
 )
 
-func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
+// RealmUsageSettleDelay is how long after its end a day can be complete:
+// heights the realtime loop gave up on are fetched again by the hourly gap
+// repair, so until then a day may still miss blocks nobody knows about.
+const RealmUsageSettleDelay = 2 * time.Hour
+
+// errRealmUsageDayBusy: another rollup holds the day.
+var errRealmUsageDayBusy = errors.New("day busy in another rollup")
+
+// rollupRealmUsageDay rebuilds one queued day. It claims the day first (a
+// short statement that takes it off the queue), so a block stored for the
+// day meanwhile queues it again instead of failing the rollup; then rebuilds
+// the daily rows in REPEATABLE READ; then records the day's state. If the
+// rebuild fails, the day goes back on the queue.
+func rollupRealmUsageDay(db *gorm.DB, chainID string, start, now time.Time) error {
+	end := start.AddDate(0, 0, 1)
 	args := map[string]any{
-		"chain": chainID,
-		"day":   start.Format("2006-01-02"),
-		"start": start,
-		"end":   start.AddDate(0, 0, 1),
+		"chain":   chainID,
+		"day":     start.Format("2006-01-02"),
+		"start":   start,
+		"end":     end,
 		"call":    RealmMsgTypeCall,
 		"run":     RealmMsgTypeRun,
 		"pending": RealmUsageBlockPending,
+		"settled": !now.Before(end.Add(RealmUsageSettleDelay)),
 	}
+	claim := db.Exec(`UPDATE realm_usage_days SET needs_rollup = false
+		WHERE chain_id = ? AND day = CAST(? AS date) AND needs_rollup AND NOT sealed`, chainID, args["day"])
+	if claim.Error != nil {
+		return fmt.Errorf("claim: %w", claim.Error)
+	}
+	if claim.RowsAffected == 0 {
+		return nil
+	}
+	err := rebuildRealmUsageDay(db, chainID, args)
+	if errors.Is(err, errRealmUsageDayBusy) {
+		// The rollup holding the day rebuilds it; queue it again in case
+		// that one started before the change that queued it.
+		if requeue := db.Exec(`UPDATE realm_usage_days SET needs_rollup = true WHERE chain_id = ? AND day = CAST(? AS date) AND NOT sealed`,
+			chainID, args["day"]).Error; requeue != nil {
+			return fmt.Errorf("requeue busy day: %w", requeue)
+		}
+		return nil
+	}
+	if err != nil {
+		if requeue := db.Exec(`UPDATE realm_usage_days SET needs_rollup = true WHERE chain_id = ? AND day = CAST(? AS date) AND NOT sealed`,
+			chainID, args["day"]).Error; requeue != nil {
+			err = errors.Join(err, fmt.Errorf("requeue: %w", requeue))
+		}
+		return err
+	}
+	if err := db.Exec(rollupRealmUsageDayStateQuery, args).Error; err != nil {
+		return fmt.Errorf("update realm_usage_days: %w", err)
+	}
+	return nil
+}
+
+func rebuildRealmUsageDay(db *gorm.DB, chainID string, args map[string]any) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SET LOCAL statement_timeout = '` + realmUsageRollupStatementTimeout + `'`).Error; err != nil {
 			return err
@@ -438,7 +562,7 @@ func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
 			return fmt.Errorf("lock: %w", err)
 		}
 		if !locked {
-			return nil
+			return errRealmUsageDayBusy
 		}
 		for _, table := range []string{"realm_usage_daily", "realm_callers_daily", "realm_func_daily"} {
 			if err := tx.Exec(`DELETE FROM `+table+` WHERE chain_id = ? AND day = CAST(? AS date)`,
@@ -450,13 +574,6 @@ func rollupRealmUsageDay(db *gorm.DB, chainID string, start time.Time) error {
 			if err := tx.Exec(q, args).Error; err != nil {
 				return err
 			}
-		}
-		// Take the day off the queue. A block stored or marked pending for
-		// this day after the snapshot updated this row: in REPEATABLE READ
-		// this update then fails with a serialization error, the whole
-		// rollup of the day rolls back, and the day stays queued.
-		if err := tx.Exec(rollupRealmUsageDayStateQuery, args).Error; err != nil {
-			return fmt.Errorf("update realm_usage_days: %w", err)
 		}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})

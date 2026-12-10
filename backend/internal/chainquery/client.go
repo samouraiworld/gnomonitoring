@@ -78,8 +78,9 @@ func (c *Client) LatestBlockHeight() (int64, error) {
 }
 
 // BlockResultsRaw returns the raw JSON result of /block_results at height.
-// The RPC client must implement BlockResultsRaw (the RPC pool does).
-func (c *Client) BlockResultsRaw(height int64) (json.RawMessage, error) {
+// The RPC client must implement BlockResultsRaw (the RPC pool does). The
+// call stops when ctx ends.
+func (c *Client) BlockResultsRaw(ctx context.Context, height int64) (json.RawMessage, error) {
 	if c.RPCClient == nil {
 		return nil, ErrMissingRPCClient
 	}
@@ -90,7 +91,7 @@ func (c *Client) BlockResultsRaw(height int64) (json.RawMessage, error) {
 	if !ok {
 		return nil, ErrRawUnsupported
 	}
-	res, err := raw.BlockResultsRaw(context.Background(), height)
+	res, err := raw.BlockResultsRaw(ctx, height)
 	if err != nil {
 		return nil, fmt.Errorf("block_results query failed: %w", err)
 	}

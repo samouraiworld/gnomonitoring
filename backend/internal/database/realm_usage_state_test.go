@@ -21,6 +21,15 @@ func realmDays(t *testing.T, db *gorm.DB, chainID string) map[string]database.Re
 	return out
 }
 
+// participationAt stores one participation row, so the rollup sees the
+// height as observed (completeness needs gap-free participation heights).
+func participationAt(t *testing.T, db *gorm.DB, chainID string, height int64, at time.Time) {
+	t.Helper()
+	require.NoError(t, db.Create(&database.DailyParticipation{
+		Date: at, BlockHeight: height, ChainID: chainID, Addr: "g1val", Participated: true,
+	}).Error)
+}
+
 func TestGetRealmUsageEnabledChains(t *testing.T) {
 	db := testoutils.NewTestDB(t)
 	require.NoError(t, database.SetAdminConfigBatch(db, map[string]string{
@@ -37,8 +46,9 @@ func TestGetRealmUsageEnabledChains(t *testing.T) {
 }
 
 // TestRealmUsageDayQueue: storing or marking a height pending queues its
-// day; the rollup takes it off the queue and records completeness; a day not
-// queued is not rebuilt.
+// day; the rollup takes a settled day off the queue and records
+// completeness; a day not settled stays queued; a day not queued is not
+// rebuilt.
 func TestRealmUsageDayQueue(t *testing.T) {
 	db := testoutils.NewTestDB(t)
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -46,6 +56,9 @@ func TestRealmUsageDayQueue(t *testing.T) {
 	yesterday := today.AddDate(0, 0, -1)
 	rec := database.RealmUsageRecords{Msgs: []database.RealmMsg{callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 1, 1)}}
 
+	later := today.AddDate(0, 0, 1).Add(database.RealmUsageSettleDelay + time.Minute)
+	participationAt(t, db, "c", 1, yesterday.Add(time.Hour))
+	participationAt(t, db, "c", 2, today.Add(time.Hour))
 	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 1, yesterday.Add(time.Hour), rec))
 	require.NoError(t, database.MarkRealmUsageBlockPending(db, "c", 2, today.Add(time.Hour)))
 	days := realmDays(t, db, "c")
@@ -58,6 +71,7 @@ func TestRealmUsageDayQueue(t *testing.T) {
 	require.True(t, days["2026-12-09"].Complete)
 	require.NotNil(t, days["2026-12-09"].RolledUpAt)
 	require.False(t, days["2026-12-10"].Complete)
+	require.True(t, days["2026-12-10"].NeedsRollup) // not settled
 	require.Equal(t, int64(1), days["2026-12-10"].PendingHeights)
 
 	// Not queued: a second rollup leaves the day alone, even its daily rows.
@@ -70,8 +84,11 @@ func TestRealmUsageDayQueue(t *testing.T) {
 	require.True(t, realmDays(t, db, "c")["2026-12-10"].NeedsRollup)
 	require.False(t, realmDays(t, db, "c")["2026-12-10"].Complete)
 	require.NoError(t, database.RollupRealmUsage(db, "c", now, 7))
+	require.False(t, realmDays(t, db, "c")["2026-12-10"].Complete) // not settled
+	require.NoError(t, database.RollupRealmUsage(db, "c", later, 7))
 	days = realmDays(t, db, "c")
 	require.True(t, days["2026-12-10"].Complete)
+	require.False(t, days["2026-12-10"].NeedsRollup)
 	require.Zero(t, days["2026-12-10"].PendingHeights)
 
 	// Marking a height already done pending changes nothing.
@@ -95,8 +112,9 @@ func TestPruneRealmUsage_SealsDays(t *testing.T) {
 	rec := database.RealmUsageRecords{Msgs: []database.RealmMsg{callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 1, 1)}}
 	ret := database.RealmUsageRetention{RawDays: 7, DetailDays: 90, DailyDays: 400}
 
-	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 1, day(9).Add(time.Hour), rec))   // rolled up, then sealed
-	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 2, day(5).Add(time.Hour), rec))   // inside the window
+	participationAt(t, db, "c", 1, day(9).Add(time.Hour))
+	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 1, day(9).Add(time.Hour), rec))  // rolled up, then sealed
+	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 2, day(5).Add(time.Hour), rec))  // inside the window
 	require.NoError(t, database.MarkRealmUsageBlockPending(db, "c", 3, day(8).Add(time.Hour))) // dropped unresolved
 	require.NoError(t, database.RollupRealmUsage(db, "c", now.AddDate(0, 0, -3), 7))
 	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 4, day(10).Add(time.Hour), rec)) // queued, never rolled up
@@ -184,12 +202,12 @@ func TestListRealmUsagePending(t *testing.T) {
 	require.NoError(t, database.MarkRealmUsageBlockPending(db, "c", 2, now))
 	require.NoError(t, database.MarkRealmUsageBlockPending(db, "other", 4, now))
 	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 5, now, database.RealmUsageRecords{}))
-	rows, err := database.ListRealmUsagePending(db, "c", now.AddDate(0, 0, -7), 10)
+	rows, err := database.ListRealmUsagePending(db, "c", now.AddDate(0, 0, -7), now.Add(time.Hour), 10)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	require.Equal(t, int64(2), rows[0].Height)
 	require.Equal(t, int64(3), rows[1].Height)
-	rows, err = database.ListRealmUsagePending(db, "c", now.AddDate(0, 0, -7), 1)
+	rows, err = database.ListRealmUsagePending(db, "c", now.AddDate(0, 0, -7), now.Add(time.Hour), 1)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 }
@@ -210,4 +228,83 @@ func TestPurgeChainAllData_RealmUsageState(t *testing.T) {
 	got, err := database.GetRealmUsageEnabledChains(db)
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"other": true}, got)
+}
+
+// TestQueueRealmUsageBlock: a new height is pending with its transactions
+// kept; queuing it again keeps them (or adds them when missing); a done
+// height stays done, without transactions.
+func TestQueueRealmUsageBlock(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	at := time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC)
+	txs := [][]byte{[]byte("tx-a"), []byte("tx-b")}
+
+	status, err := database.QueueRealmUsageBlock(db, "c", 1, at, txs)
+	require.NoError(t, err)
+	require.Equal(t, database.RealmUsageBlockPending, status)
+	_, got, ok, err := database.GetRealmUsagePendingBlock(db, "c", 1)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, txs, got)
+
+	status, err = database.QueueRealmUsageBlock(db, "c", 1, at, nil)
+	require.NoError(t, err)
+	require.Equal(t, database.RealmUsageBlockPending, status)
+	_, got, _, err = database.GetRealmUsagePendingBlock(db, "c", 1)
+	require.NoError(t, err)
+	require.Equal(t, txs, got)
+
+	require.NoError(t, database.MarkRealmUsageBlockPending(db, "c", 2, at))
+	_, got, ok, err = database.GetRealmUsagePendingBlock(db, "c", 2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Nil(t, got)
+	_, err = database.QueueRealmUsageBlock(db, "c", 2, at, txs)
+	require.NoError(t, err)
+	_, got, _, err = database.GetRealmUsagePendingBlock(db, "c", 2)
+	require.NoError(t, err)
+	require.Equal(t, txs, got)
+
+	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 1, at, database.RealmUsageRecords{}))
+	status, err = database.QueueRealmUsageBlock(db, "c", 1, at, txs)
+	require.NoError(t, err)
+	require.Equal(t, database.RealmUsageBlockDone, status)
+	_, _, ok, err = database.GetRealmUsagePendingBlock(db, "c", 1)
+	require.NoError(t, err)
+	require.False(t, ok)
+	var kept bool
+	require.NoError(t, db.Raw(`SELECT txs IS NOT NULL FROM realm_usage_blocks WHERE chain_id = ? AND height = 1`, "c").Scan(&kept).Error)
+	require.False(t, kept)
+}
+
+// TestRealmUsageDayCompleteness: a hole in the participation heights of a
+// day keeps it from being complete; an uncounted block makes a day partial,
+// but leaves a complete day as it is.
+func TestRealmUsageDayCompleteness(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	d1 := utcDay(now).AddDate(0, 0, -1)
+	d2 := utcDay(now).AddDate(0, 0, -2)
+	rec := database.RealmUsageRecords{Msgs: []database.RealmMsg{callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 1, 1)}}
+
+	// d2: heights 10 and 12 seen, 11 missing.
+	participationAt(t, db, "c", 10, d2.Add(time.Hour))
+	participationAt(t, db, "c", 12, d2.Add(2*time.Hour))
+	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 10, d2.Add(time.Hour), rec))
+	// d1: heights 20 to 22 seen.
+	for h := int64(20); h <= 22; h++ {
+		participationAt(t, db, "c", h, d1.Add(time.Duration(h-19)*time.Hour))
+	}
+	require.NoError(t, database.StoreRealmUsageBlock(db, "c", 21, d1.Add(2*time.Hour), rec))
+
+	require.NoError(t, database.RollupRealmUsage(db, "c", now, 7))
+	days := realmDays(t, db, "c")
+	require.False(t, days[d2.Format("2006-01-02")].Complete)
+	require.True(t, days[d1.Format("2006-01-02")].Complete)
+
+	require.NoError(t, database.MarkRealmUsageDayUncounted(db, "c", d1.Add(time.Hour)))
+	require.NoError(t, database.MarkRealmUsageDayUncounted(db, "c", d2.Add(time.Hour)))
+	days = realmDays(t, db, "c")
+	require.True(t, days[d1.Format("2006-01-02")].Complete)
+	require.False(t, days[d1.Format("2006-01-02")].Partial)
+	require.True(t, days[d2.Format("2006-01-02")].Partial)
 }

@@ -130,12 +130,13 @@ func LoadThresholds(db *gorm.DB) {
 		RealmUsageDetailRetentionDays:    database.GetAdminConfigInt(db, "realm_usage_retention_detail_days", defaultRealmUsageDetailRetentionDays),
 		RealmUsageDailyRetentionDays:     database.GetAdminConfigInt(db, "realm_usage_retention_daily_days", defaultRealmUsageDailyRetentionDays),
 	}
-	enabledChains, err := database.GetRealmUsageEnabledChains(db)
-	if err != nil {
-		log.Printf("[thresholds] realm usage flags not read, realm usage stays off: %v", err)
-		enabledChains = map[string]bool{}
+	if enabledChains, err := database.GetRealmUsageEnabledChains(db); err != nil {
+		// Keep the flags already loaded: a failed read must not turn realm
+		// usage off (and record a disable) on every chain.
+		log.Printf("[thresholds] realm usage flags not read, previous flags kept: %v", err)
+	} else {
+		realmUsageEnabledChains.Store(&enabledChains)
 	}
-	realmUsageEnabledChains.Store(&enabledChains)
 	activeThresholds = sanitizeRealmUsageRetention(sanitizeBFTThresholds(sanitizeLatencyThresholds(loaded)))
 	log.Printf("[thresholds] loaded: warning=%d critical=%d resend_critical=%dh resend_warning=%dh stagnation_first=%ds stagnation_repeat=%dmin",
 		activeThresholds.WarningThreshold,

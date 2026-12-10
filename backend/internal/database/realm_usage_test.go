@@ -335,14 +335,18 @@ func TestRollupRealmUsage_DaysWithStoredBlocks(t *testing.T) {
 	require.NoError(t, err)
 	byDay := map[string]database.RealmUsageDay{}
 	for _, s := range states {
-		require.False(t, s.NeedsRollup, s.Day)
 		byDay[s.Day.Format("2006-01-02")] = s
 	}
 	require.Len(t, byDay, 4)
 	require.Equal(t, int64(1), byDay[day(3).Format("2006-01-02")].PendingHeights)
 	require.False(t, byDay[day(3).Format("2006-01-02")].Complete)
-	require.True(t, byDay[day(6).Format("2006-01-02")].Complete)
-	require.True(t, byDay[today.Format("2006-01-02")].Complete)
+	require.False(t, byDay[day(3).Format("2006-01-02")].NeedsRollup)
+	// Day 6 has a stored block but no participation row: not complete.
+	require.False(t, byDay[day(6).Format("2006-01-02")].Complete)
+	require.False(t, byDay[day(6).Format("2006-01-02")].NeedsRollup)
+	// Today is not settled: rolled up, still queued, not complete.
+	require.False(t, byDay[today.Format("2006-01-02")].Complete)
+	require.True(t, byDay[today.Format("2006-01-02")].NeedsRollup)
 
 	// A late block of a day before the raw cutoff (12-03) is not rolled up:
 	// that day's daily rows stay as they were, and the prune drops the block.

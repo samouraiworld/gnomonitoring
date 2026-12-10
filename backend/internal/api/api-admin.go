@@ -432,6 +432,11 @@ func handleDeleteChain(w http.ResponseWriter, r *http.Request, db *gorm.DB, chai
 		return
 	}
 	chainmanager.Cancel(chainID)
+	// Realm usage writes from its own goroutines: let them stop first, so
+	// none lands after the purge.
+	if !gnovalidator.WaitRealmUsageStopped(chainID, 15*time.Second) {
+		log.Printf("[admin] DELETE /chains/%s: realm usage still stopping, purging anyway", chainID)
+	}
 	internal.RemoveChain(chainID)
 	if err := internal.WriteConfig(); err != nil {
 		log.Printf("[admin] DELETE /chains/%s: WriteConfig: %v", chainID, err)
@@ -440,6 +445,9 @@ func handleDeleteChain(w http.ResponseWriter, r *http.Request, db *gorm.DB, chai
 		http.Error(w, "chain removed but failed to purge DB: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// The purge deleted the chain's realm usage flag: reload the flags, so a
+	// chain added again under this id starts with realm usage off.
+	gnovalidator.RefreshThresholds(db)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": chainID})
 }
 

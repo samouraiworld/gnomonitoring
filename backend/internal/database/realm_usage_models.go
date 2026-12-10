@@ -82,6 +82,10 @@ type RealmUsageBlock struct {
 	Height    int64     `gorm:"column:height;primaryKey;autoIncrement:false"`
 	BlockTime time.Time `gorm:"column:block_time;not null;index:idx_realm_usage_blocks_chain_time,priority:2"`
 	Status    string    `gorm:"column:status;not null"`
+	// Txs holds the raw transactions of a pending height (JSON array of
+	// base64 strings), so a retry needs no block call. NULL once done, or
+	// when the block was too large to keep.
+	Txs []byte `gorm:"column:txs"`
 }
 
 func (RealmUsageBlock) TableName() string { return "realm_usage_blocks" }
