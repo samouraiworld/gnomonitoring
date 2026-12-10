@@ -323,7 +323,7 @@ func UpdateHourReportAdmin(db *gorm.DB, userID string, hour, minute int, timezon
 // ── chain data purge ──────────────────────────────────────────────────────────
 
 // PurgeChainAllData deletes all chain data: participations, aggregates, alerts,
-// monikers, and telegram subscriptions for the given chain.
+// monikers, telegram subscriptions and realm usage for the given chain.
 func PurgeChainAllData(db *gorm.DB, chainID string) error {
 	tx := db.Begin()
 	if tx.Error != nil {
@@ -337,6 +337,13 @@ func PurgeChainAllData(db *gorm.DB, chainID string) error {
 		&Telegram{},
 		&TelegramHourReport{},
 		&TelegramValidatorSub{},
+		&RealmMsg{},
+		&RealmStorageEvent{},
+		&RealmUsageBlock{},
+		&RealmUsageDaily{},
+		&RealmCallerDaily{},
+		&RealmFuncDaily{},
+		&RealmPackage{},
 	} {
 		if err := tx.Where("chain_id = ?", chainID).Delete(model).Error; err != nil {
 			tx.Rollback()

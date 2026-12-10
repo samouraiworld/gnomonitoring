@@ -1,0 +1,160 @@
+package database
+
+import "time"
+
+// Realm usage tables (spec "realm usage", section 6). Every table is led by
+// chain_id and keyed by a composite primary key. The daily tables also carry
+// a (chain_id, pkg_path, day) index for the history of one realm.
+//
+// Raw tables (realm_msgs, realm_storage_events, realm_usage_blocks) keep
+// realm_usage_retention_raw_days of data; the hourly aggregator rolls them
+// up into the daily tables and prunes them (see RollupRealmUsage and
+// PruneRealmUsage).
+
+// Block status values of realm_usage_blocks.
+const (
+	// RealmUsageBlockPending marks a height with transactions whose records
+	// are not stored yet (for example block_results could not be fetched).
+	RealmUsageBlockPending = "pending"
+	// RealmUsageBlockDone marks a height whose records are stored.
+	RealmUsageBlockDone = "done"
+)
+
+// RealmMsg is one transaction message. Messages with no realm (bank sends,
+// unknown message types) are kept with an empty PkgPath; the rollup skips
+// them.
+type RealmMsg struct {
+	ChainID   string    `gorm:"column:chain_id;primaryKey;index:idx_realm_msgs_chain_time,priority:1"`
+	Height    int64     `gorm:"column:height;primaryKey;autoIncrement:false"`
+	TxIndex   int       `gorm:"column:tx_index;primaryKey;autoIncrement:false"`
+	MsgIndex  int       `gorm:"column:msg_index;primaryKey;autoIncrement:false"`
+	BlockTime time.Time `gorm:"column:block_time;not null;index:idx_realm_msgs_chain_time,priority:2"`
+	// MsgType is a realmusage.MsgKind: call, run, add_package, enable_package,
+	// reject_package, send or unknown.
+	MsgType string `gorm:"column:msg_type;not null"`
+	// PkgPath is the attribution target: the called realm, "run" for
+	// MsgRun, or the package path of a package message.
+	PkgPath string `gorm:"column:pkg_path;not null"`
+	Func    string `gorm:"column:func;not null"`
+	Caller  string `gorm:"column:caller;not null"`
+	// Success is the transaction's result: a failed transaction fails all
+	// its messages.
+	Success bool `gorm:"column:success;not null"`
+	// GasUsedShare is this message's share of the transaction's gas used;
+	// GasEstimated is true when the transaction has several messages and
+	// the share comes from an even split (decision D6).
+	GasUsedShare int64 `gorm:"column:gas_used_share;not null"`
+	GasEstimated bool  `gorm:"column:gas_estimated;not null"`
+	// FeeUgnot is this message's share of the gas fee, 0 when the fee is
+	// not paid in ugnot.
+	FeeUgnot int64 `gorm:"column:fee_ugnot;not null"`
+	// ErrorKind is the transaction's error type, empty on success.
+	ErrorKind string `gorm:"column:error_kind;not null"`
+}
+
+func (RealmMsg) TableName() string { return "realm_msgs" }
+
+// RealmStorageEvent is the storage change of one package in one
+// transaction, summed over that transaction's Storage events (the decoder
+// sums them per pkg_path, so the key carries pkg_path, not an event index).
+type RealmStorageEvent struct {
+	ChainID   string    `gorm:"column:chain_id;primaryKey;index:idx_realm_storage_events_chain_time,priority:1"`
+	Height    int64     `gorm:"column:height;primaryKey;autoIncrement:false"`
+	TxIndex   int       `gorm:"column:tx_index;primaryKey;autoIncrement:false"`
+	PkgPath   string    `gorm:"column:pkg_path;primaryKey"`
+	BlockTime time.Time `gorm:"column:block_time;not null;index:idx_realm_storage_events_chain_time,priority:2"`
+	// BytesDelta is the storage growth in bytes (negative when freed).
+	BytesDelta int64 `gorm:"column:bytes_delta;not null"`
+	// DepositDeltaUgnot is the storage deposit locked (fee_delta minus
+	// fee_refund), negative when released.
+	DepositDeltaUgnot int64 `gorm:"column:deposit_delta_ugnot;not null"`
+	// Indirect is true when the transaction holds a MsgRun or when PkgPath
+	// is not the realm of any of its messages.
+	Indirect bool `gorm:"column:indirect;not null"`
+}
+
+func (RealmStorageEvent) TableName() string { return "realm_storage_events" }
+
+// RealmUsageBlock records a height with transactions and whether its
+// records are stored.
+type RealmUsageBlock struct {
+	ChainID   string    `gorm:"column:chain_id;primaryKey;index:idx_realm_usage_blocks_chain_time,priority:1"`
+	Height    int64     `gorm:"column:height;primaryKey;autoIncrement:false"`
+	BlockTime time.Time `gorm:"column:block_time;not null;index:idx_realm_usage_blocks_chain_time,priority:2"`
+	Status    string    `gorm:"column:status;not null"`
+}
+
+func (RealmUsageBlock) TableName() string { return "realm_usage_blocks" }
+
+// RealmUsageDaily sums one UTC day of usage for one realm. Calls count
+// MsgCall and MsgRun messages (the pseudo-realm "run" only has runs); gas
+// and fees count every message attributed to the realm, package messages
+// included.
+type RealmUsageDaily struct {
+	ChainID         string    `gorm:"column:chain_id;primaryKey;index:idx_realm_usage_daily_chain_pkg_day,priority:1"`
+	Day             time.Time `gorm:"column:day;primaryKey;type:date;index:idx_realm_usage_daily_chain_pkg_day,priority:3"`
+	PkgPath         string    `gorm:"column:pkg_path;primaryKey;index:idx_realm_usage_daily_chain_pkg_day,priority:2"`
+	Calls           int64     `gorm:"column:calls;not null"`
+	CallsFailed     int64     `gorm:"column:calls_failed;not null"`
+	DistinctCallers int64     `gorm:"column:distinct_callers;not null"`
+	GasUsed         int64     `gorm:"column:gas_used;not null"`
+	// GasEstimated is the part of GasUsed that comes from even splits of
+	// multi-message transactions.
+	GasEstimated      int64 `gorm:"column:gas_estimated;not null"`
+	FeesUgnot         int64 `gorm:"column:fees_ugnot;not null"`
+	StorageBytesDelta int64 `gorm:"column:storage_bytes_delta;not null"`
+	DepositDeltaUgnot int64 `gorm:"column:deposit_delta_ugnot;not null"`
+	IndirectWrites    int64 `gorm:"column:indirect_writes;not null"`
+}
+
+func (RealmUsageDaily) TableName() string { return "realm_usage_daily" }
+
+// RealmCallerDaily counts one caller's calls and runs to one realm in one
+// UTC day. Caller addresses are admin-only (decision D3).
+type RealmCallerDaily struct {
+	ChainID string    `gorm:"column:chain_id;primaryKey;index:idx_realm_callers_daily_chain_pkg_day,priority:1"`
+	Day     time.Time `gorm:"column:day;primaryKey;type:date;index:idx_realm_callers_daily_chain_pkg_day,priority:3"`
+	PkgPath string    `gorm:"column:pkg_path;primaryKey;index:idx_realm_callers_daily_chain_pkg_day,priority:2"`
+	Caller  string    `gorm:"column:caller;primaryKey"`
+	Calls   int64     `gorm:"column:calls;not null"`
+}
+
+func (RealmCallerDaily) TableName() string { return "realm_callers_daily" }
+
+// RealmFuncDaily counts the calls to one realm function in one UTC day.
+type RealmFuncDaily struct {
+	ChainID  string    `gorm:"column:chain_id;primaryKey;index:idx_realm_func_daily_chain_pkg_day,priority:1"`
+	Day      time.Time `gorm:"column:day;primaryKey;type:date;index:idx_realm_func_daily_chain_pkg_day,priority:3"`
+	PkgPath  string    `gorm:"column:pkg_path;primaryKey;index:idx_realm_func_daily_chain_pkg_day,priority:2"`
+	Func     string    `gorm:"column:func;primaryKey"`
+	Calls    int64     `gorm:"column:calls;not null"`
+	Failures int64     `gorm:"column:failures;not null"`
+}
+
+func (RealmFuncDaily) TableName() string { return "realm_func_daily" }
+
+// RealmPackage describes one package seen in a successful MsgAddPackage,
+// MsgEnablePackage or MsgRejectPackage. Never pruned.
+type RealmPackage struct {
+	ChainID string `gorm:"column:chain_id;primaryKey"`
+	PkgPath string `gorm:"column:pkg_path;primaryKey"`
+	// Kind is the path segment after the domain: "r" for a realm, "p" for a
+	// pure package.
+	Kind            string `gorm:"column:kind;not null"`
+	Creator         string `gorm:"column:creator;not null;default:''"`
+	SubmittedHeight *int64 `gorm:"column:submitted_height"`
+	EnabledHeight   *int64 `gorm:"column:enabled_height"`
+	RejectedHeight  *int64 `gorm:"column:rejected_height"`
+	FileCount       int    `gorm:"column:file_count;not null;default:0"`
+	SourceBytes     int64  `gorm:"column:source_bytes;not null;default:0"`
+}
+
+func (RealmPackage) TableName() string { return "realm_packages" }
+
+// realmUsageModels lists the realm usage tables for AutoMigrate.
+func realmUsageModels() []any {
+	return []any{
+		&RealmMsg{}, &RealmStorageEvent{}, &RealmUsageBlock{},
+		&RealmUsageDaily{}, &RealmCallerDaily{}, &RealmFuncDaily{}, &RealmPackage{},
+	}
+}

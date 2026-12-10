@@ -493,6 +493,11 @@ func InitDB(dsn string) (*gorm.DB, error) {
 		return nil, err
 	}
 
+	// Realm usage tables: new tables only, no change to the tables above.
+	if err := db.AutoMigrate(realmUsageModels()...); err != nil {
+		return nil, fmt.Errorf("AutoMigrate realm usage: %w", err)
+	}
+
 	if err := ApplyMultiChainMigrations(db); err != nil {
 		return nil, fmt.Errorf("ApplyMultiChainMigrations: %w", err)
 	}

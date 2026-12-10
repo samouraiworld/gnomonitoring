@@ -43,6 +43,11 @@ type Thresholds struct {
 	BFTAlertWarningLosses            int
 	BFTAlertWarningMarginPct         float64
 	BFTAlertCriticalMarginPct        float64
+	// Realm usage retention in days (decision D5). Read from admin_config
+	// with these defaults; the keys are not seeded.
+	RealmUsageRawRetentionDays    int
+	RealmUsageDetailRetentionDays int
+	RealmUsageDailyRetentionDays  int
 }
 
 var (
@@ -77,6 +82,9 @@ var (
 		BFTAlertWarningLosses:            1,
 		BFTAlertWarningMarginPct:         10,
 		BFTAlertCriticalMarginPct:        3,
+		RealmUsageRawRetentionDays:       defaultRealmUsageRawRetentionDays,
+		RealmUsageDetailRetentionDays:    defaultRealmUsageDetailRetentionDays,
+		RealmUsageDailyRetentionDays:     defaultRealmUsageDailyRetentionDays,
 	}
 	thresholdsMu sync.RWMutex
 )
@@ -117,8 +125,11 @@ func LoadThresholds(db *gorm.DB) {
 		BFTAlertWarningLosses:            database.GetAdminConfigInt(db, "bft_alert_warning_losses", 1),
 		BFTAlertWarningMarginPct:         database.GetAdminConfigFloat(db, "bft_alert_warning_margin_pct", 10),
 		BFTAlertCriticalMarginPct:        database.GetAdminConfigFloat(db, "bft_alert_critical_margin_pct", 3),
+		RealmUsageRawRetentionDays:       database.GetAdminConfigInt(db, "realm_usage_retention_raw_days", defaultRealmUsageRawRetentionDays),
+		RealmUsageDetailRetentionDays:    database.GetAdminConfigInt(db, "realm_usage_retention_detail_days", defaultRealmUsageDetailRetentionDays),
+		RealmUsageDailyRetentionDays:     database.GetAdminConfigInt(db, "realm_usage_retention_daily_days", defaultRealmUsageDailyRetentionDays),
 	}
-	activeThresholds = sanitizeBFTThresholds(sanitizeLatencyThresholds(loaded))
+	activeThresholds = sanitizeRealmUsageRetention(sanitizeBFTThresholds(sanitizeLatencyThresholds(loaded)))
 	log.Printf("[thresholds] loaded: warning=%d critical=%d resend_critical=%dh resend_warning=%dh stagnation_first=%ds stagnation_repeat=%dmin",
 		activeThresholds.WarningThreshold,
 		activeThresholds.CriticalThreshold,
@@ -185,6 +196,34 @@ func (t Thresholds) ResendHoursForLevel(level string) int {
 		return t.AlertCriticalResendHours
 	}
 	return t.AlertWarningResendHours
+}
+
+// Realm usage retention defaults, in days (decision D5): raw rows 7, callers
+// and functions 90, daily realm rows 400.
+const (
+	defaultRealmUsageRawRetentionDays    = 7
+	defaultRealmUsageDetailRetentionDays = 90
+	defaultRealmUsageDailyRetentionDays  = 400
+)
+
+// sanitizeRealmUsageRetention brings the realm usage retentions within the
+// bounds database.PruneRealmUsage accepts: raw rows in [3, 90] days (the
+// rollup rebuilds every day that still has raw rows each hour), callers,
+// functions and daily rows in [raw + 1, 36 500] days, so the rollup never
+// rebuilds daily rows the same pass would prune.
+func sanitizeRealmUsageRetention(t Thresholds) Thresholds {
+	clamp := func(key string, val *int, lo, hi int) {
+		if c := min(max(*val, lo), hi); c != *val {
+			log.Printf("[thresholds] %s = %d is out of [%d, %d], using %d", key, *val, lo, hi, c)
+			*val = c
+		}
+	}
+	clamp("realm_usage_retention_raw_days", &t.RealmUsageRawRetentionDays,
+		database.RealmUsageMinRetentionDays, database.RealmUsageMaxRawRetentionDays)
+	floor := t.RealmUsageRawRetentionDays + 1
+	clamp("realm_usage_retention_detail_days", &t.RealmUsageDetailRetentionDays, floor, database.RealmUsageMaxRetentionDays)
+	clamp("realm_usage_retention_daily_days", &t.RealmUsageDailyRetentionDays, floor, database.RealmUsageMaxRetentionDays)
+	return t
 }
 
 // sanitizeLatencyThresholds replaces any non-positive latency-alert value with

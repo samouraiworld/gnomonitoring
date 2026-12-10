@@ -23,6 +23,13 @@ func testDSN() string {
 	return "host=localhost port=5432 user=gnomonitoring password=gnomonitoring dbname=gnomonitoring_test sslmode=disable"
 }
 
+// DSN returns the base connection string of the test Postgres instance, for
+// tests that open a second connection to their schema (append
+// " search_path=<schema>").
+func DSN() string {
+	return testDSN()
+}
+
 // sanitizeSchema keeps only characters that are safe in an unquoted-style
 // Postgres identifier so that %q quoting is always valid.
 func sanitizeSchema(name string) string {

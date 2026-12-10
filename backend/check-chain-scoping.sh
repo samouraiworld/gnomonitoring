@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # check-chain-scoping.sh — heuristic CI gate for CLAUDE.md's "DB query WHERE
 # chain_id scoping" rule: every query against daily_participations,
-# alert_logs, addr_monikers, or telegram_validator_subs must be scoped by
+# alert_logs, addr_monikers, telegram_validator_subs or a realm usage table
+# (realm_msgs, realm_storage_events, realm_usage_blocks, realm_usage_daily,
+# realm_callers_daily, realm_func_daily, realm_packages) must be scoped by
 # chain_id, or it silently leaks/aggregates data across chains.
 #
 # For each function touched by the diff, if it mentions one of those tables
@@ -12,7 +14,7 @@
 set -euo pipefail
 
 BASE="${BASE_SHA:-$(git merge-base origin/main HEAD)}"
-TABLES='daily_participations|alert_logs|addr_monikers|telegram_validator_subs'
+TABLES='daily_participations|alert_logs|addr_monikers|telegram_validator_subs|realm_msgs|realm_storage_events|realm_usage_blocks|realm_usage_daily|realm_callers_daily|realm_func_daily|realm_packages'
 
 violations=0
 
