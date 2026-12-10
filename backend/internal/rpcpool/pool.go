@@ -1,6 +1,7 @@
 package rpcpool
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sync"
@@ -375,22 +376,22 @@ func (c *Client) onAllDown(observedAt time.Time, err error) {
 }
 
 // ABCIInfo implements rpcclient.Client.
-func (c *Client) ABCIInfo() (*ctypes.ResultABCIInfo, error) {
+func (c *Client) ABCIInfo(ctx context.Context) (*ctypes.ResultABCIInfo, error) {
 	var result *ctypes.ResultABCIInfo
 	err := c.call(func(conn rpcclient.Client) error {
 		var e error
-		result, e = conn.ABCIInfo()
+		result, e = conn.ABCIInfo(ctx)
 		return e
 	})
 	return result, err
 }
 
 // Status implements rpcclient.Client.
-func (c *Client) Status() (*ctypes.ResultStatus, error) {
+func (c *Client) Status(ctx context.Context, heightGte *int64) (*ctypes.ResultStatus, error) {
 	var result *ctypes.ResultStatus
 	err := c.call(func(conn rpcclient.Client) error {
 		var e error
-		result, e = conn.Status()
+		result, e = conn.Status(ctx, heightGte)
 		return e
 	})
 	return result, err

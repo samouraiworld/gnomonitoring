@@ -4,6 +4,7 @@
 package chainquery
 
 import (
+	"context"
 	"fmt"
 
 	rpcclient "github.com/gnolang/gno/tm2/pkg/bft/rpc/client"
@@ -33,7 +34,7 @@ func (c *Client) Query(cfg QueryCfg) (*ctypes.ResultABCIQuery, error) {
 	if c.RPCClient == nil {
 		return nil, ErrMissingRPCClient
 	}
-	res, err := c.RPCClient.ABCIQueryWithOptions(cfg.Path, cfg.Data, cfg.ABCIQueryOptions)
+	res, err := c.RPCClient.ABCIQueryWithOptions(context.Background(), cfg.Path, cfg.Data, cfg.ABCIQueryOptions)
 	if err != nil {
 		return nil, errors.Wrap(err, "query error")
 	}
@@ -50,7 +51,7 @@ func (c *Client) Block(height int64) (*ctypes.ResultBlock, error) {
 	if height <= 0 {
 		return nil, ErrInvalidBlockHeight
 	}
-	block, err := c.RPCClient.Block(&height)
+	block, err := c.RPCClient.Block(context.Background(), &height)
 	if err != nil {
 		return nil, fmt.Errorf("block query failed: %w", err)
 	}
@@ -61,7 +62,7 @@ func (c *Client) LatestBlockHeight() (int64, error) {
 	if c.RPCClient == nil {
 		return 0, ErrMissingRPCClient
 	}
-	status, err := c.RPCClient.Status()
+	status, err := c.RPCClient.Status(context.Background(), nil)
 	if err != nil {
 		return 0, fmt.Errorf("block number query failed: %w", err)
 	}

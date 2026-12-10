@@ -1,6 +1,7 @@
 package rpcpool
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -282,7 +283,7 @@ func TestCall_InFlightSuccessOnFrozenEndpointDoesNotUndoProbeSwitch(t *testing.T
 	entered := frozen.arm()
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.ABCIInfo()
+		_, err := c.ABCIInfo(context.Background())
 		done <- err
 	}()
 	<-entered
@@ -299,9 +300,9 @@ type slowStatusConn struct {
 	delay time.Duration
 }
 
-func (s *slowStatusConn) Status() (*ctypes.ResultStatus, error) {
+func (s *slowStatusConn) Status(ctx context.Context, heightGte *int64) (*ctypes.ResultStatus, error) {
 	time.Sleep(s.delay)
-	return s.fakeConn.Status()
+	return s.fakeConn.Status(ctx, heightGte)
 }
 
 // While a slow backup keeps the probe waiting, the data path keeps answering
@@ -328,7 +329,7 @@ func TestCheckOnce_PlainSuccessDuringSlowProbeDoesNotBlockFailover(t *testing.T)
 	go func() {
 		defer close(done)
 		time.Sleep(50 * time.Millisecond)
-		_, err := c.ABCIInfo() // plain success on the frozen active e0
+		_, err := c.ABCIInfo(context.Background()) // plain success on the frozen active e0
 		assert.NoError(t, err)
 	}()
 

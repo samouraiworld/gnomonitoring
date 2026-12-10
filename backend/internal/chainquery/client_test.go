@@ -1,6 +1,7 @@
 package chainquery
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -18,12 +19,16 @@ type readRPC struct {
 	status func() (*ctypes.ResultStatus, error)
 }
 
-func (r *readRPC) ABCIQueryWithOptions(path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
+func (r *readRPC) ABCIQueryWithOptions(_ context.Context, path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
 	return r.query(path, data, opts)
 }
 
-func (r *readRPC) Block(height *int64) (*ctypes.ResultBlock, error) { return r.block(height) }
-func (r *readRPC) Status() (*ctypes.ResultStatus, error)            { return r.status() }
+func (r *readRPC) Block(_ context.Context, height *int64) (*ctypes.ResultBlock, error) {
+	return r.block(height)
+}
+func (r *readRPC) Status(_ context.Context, _ *int64) (*ctypes.ResultStatus, error) {
+	return r.status()
+}
 
 func TestQueryPreservesOptionsAndABCIResult(t *testing.T) {
 	response := &ctypes.ResultABCIQuery{}

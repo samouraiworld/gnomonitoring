@@ -391,7 +391,7 @@ func probeWithTimeout(conn rpcclient.Client, timeout time.Duration) (*ctypes.Res
 	}
 	done := make(chan answer, 1)
 	go func() {
-		status, err := conn.Status()
+		status, err := conn.Status(context.Background(), nil)
 		done <- answer{status, err}
 	}()
 	select {

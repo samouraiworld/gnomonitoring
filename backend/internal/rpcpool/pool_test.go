@@ -1,6 +1,7 @@
 package rpcpool
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -23,7 +24,7 @@ func TestCall_WalksEveryEndpointUntilOneAnswers(t *testing.T) {
 	}
 	c := New([]string{"e0", "e1", "e2"}, WithDialer(fakeDialerFrom(conns)))
 
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "e2", c.ActiveEndpoint(), "pool must stick to the endpoint that answered")
 }
@@ -37,7 +38,7 @@ func TestCall_SticksToTheHealthyEndpointOnLaterCalls(t *testing.T) {
 	c := New([]string{"e0", "e1"}, WithDialer(fakeDialerFrom(conns)))
 
 	for i := 0; i < 3; i++ {
-		_, err := c.ABCIInfo()
+		_, err := c.ABCIInfo(context.Background())
 		require.NoError(t, err)
 	}
 	assert.Equal(t, 1, calls0, "the dead primary must be tried only on the first call")
@@ -53,7 +54,7 @@ func TestCall_DoesNotRotateOnChainLevelError(t *testing.T) {
 	}
 	c := New([]string{"e0", "e1"}, WithDialer(fakeDialerFrom(conns)))
 
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.ErrorIs(t, err, chainErr)
 	assert.NotErrorIs(t, err, ErrAllEndpointsFailed,
 		"a chain-level answer is not an outage: callers must not treat it as one")
@@ -72,7 +73,7 @@ func TestCall_AllDownWrapsErrAllEndpointsFailed(t *testing.T) {
 	}
 	c := New([]string{"e0", "e1"}, WithDialer(fakeDialerFrom(conns)))
 
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.ErrorIs(t, err, ErrAllEndpointsFailed)
 	assert.ErrorIs(t, err, errDown, "the first endpoint's error must stay wrapped")
 }
@@ -90,14 +91,14 @@ func TestCall_AllDownReportsOnceThenRecovers(t *testing.T) {
 		}),
 	)
 
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.Error(t, err)
-	_, err = c.ABCIInfo()
+	_, err = c.ABCIInfo(context.Background())
 	require.Error(t, err)
 	assert.Equal(t, []Event{EventAllDown}, events, "EventAllDown must not repeat while still down")
 
 	e1.abciErr = nil
-	_, err = c.ABCIInfo()
+	_, err = c.ABCIInfo(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []Event{EventAllDown, EventRecovered}, events)
 }
@@ -163,7 +164,7 @@ func TestCall_ConcurrentSuccessNotOverwrittenByStaleFailure(t *testing.T) {
 	// G1 even starts.
 	g2Done := make(chan error, 1)
 	go func() {
-		_, err := c.ABCIInfo()
+		_, err := c.ABCIInfo(context.Background())
 		g2Done <- err
 	}()
 	<-entered // G2 is parked inside e1's call.
@@ -172,7 +173,7 @@ func TestCall_ConcurrentSuccessNotOverwrittenByStaleFailure(t *testing.T) {
 	// immediately — e1's arm slot was already consumed by G2, so G1 sees
 	// the endpoint exactly as it is right now: down. This is call() at its
 	// most ordinary, no blocking involved for G1 at all.
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.Error(t, err, "G1: e0 and e1 are both down right now")
 
 	evMu.Lock()
@@ -236,7 +237,7 @@ func TestCall_SlowGenuineOutageAppliesOverEarlierFastSuccess(t *testing.T) {
 	// G1: a slow probe that starts now and parks inside e1's call.
 	g1Done := make(chan error, 1)
 	go func() {
-		_, err := c.ABCIInfo()
+		_, err := c.ABCIInfo(context.Background())
 		g1Done <- err
 	}()
 	<-entered // G1 is parked inside e1's call.
@@ -244,7 +245,7 @@ func TestCall_SlowGenuineOutageAppliesOverEarlierFastSuccess(t *testing.T) {
 	// G2: dispatched after G1 is already in flight, but faster — e1's arm
 	// slot is already consumed, so G2 sails straight through and observes
 	// the endpoint exactly as it is right now: healthy.
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.NoError(t, err, "G2: e1 is healthy right now")
 	assert.Equal(t, "e1", c.ActiveEndpoint())
 
@@ -390,7 +391,7 @@ func TestNotifyOrdering_DeliveryMatchesObservedAtEvenWhenCallbackIsSlow(t *testi
 
 func TestCall_EmptyEndpointList(t *testing.T) {
 	c := New(nil)
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	assert.ErrorIs(t, err, ErrNoEndpoints)
 }
 

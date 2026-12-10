@@ -1,6 +1,7 @@
 package gnovalidator
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -53,9 +54,9 @@ type ChainHealthSnapshot struct {
 	// Populated by FetchChainHealthSnapshot for use in daily reports.
 	MissedLast24h []database.MissedBlockCount
 
-	ValidatorSet     []ValidatorInfo
-	ValsetChanges    []ValsetChange
-	PrecommitBitmap  map[string]bool // validator address → is precommitting in current round
+	ValidatorSet    []ValidatorInfo
+	ValsetChanges   []ValsetChange
+	PrecommitBitmap map[string]bool // validator address → is precommitting in current round
 }
 
 func FetchChainHealthSnapshot(db *gorm.DB, chainID string) ChainHealthSnapshot {
@@ -78,7 +79,7 @@ func FetchChainHealthSnapshot(db *gorm.DB, chainID string) ChainHealthSnapshot {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := rpcClient.Status()
+			result, err := rpcClient.Status(context.Background(), nil)
 			if err != nil || result == nil {
 				log.Printf("[health][%s] Status() error: %v", chainID, err)
 				mu.Lock()
@@ -102,7 +103,7 @@ func FetchChainHealthSnapshot(db *gorm.DB, chainID string) ChainHealthSnapshot {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := rpcClient.ConsensusState()
+			result, err := rpcClient.ConsensusState(context.Background())
 			if err != nil || result == nil {
 				log.Printf("[health][%s] ConsensusState() error: %v", chainID, err)
 				mu.Lock()
@@ -121,7 +122,7 @@ func FetchChainHealthSnapshot(db *gorm.DB, chainID string) ChainHealthSnapshot {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := rpcClient.Validators(nil)
+			result, err := rpcClient.Validators(context.Background(), nil)
 			if err != nil || result == nil {
 				log.Printf("[health][%s] Validators() error: %v", chainID, err)
 				return
@@ -145,7 +146,7 @@ func FetchChainHealthSnapshot(db *gorm.DB, chainID string) ChainHealthSnapshot {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp, err := rpcClient.ABCIQuery("vm/qrender", []byte("gno.land/r/sys/validators/v2:"))
+			resp, err := rpcClient.ABCIQuery(context.Background(), "vm/qrender", []byte("gno.land/r/sys/validators/v2:"))
 			if err != nil {
 				log.Printf("[health][%s] ABCIQuery valset changes error: %v", chainID, err)
 				return
@@ -169,7 +170,7 @@ func FetchChainHealthSnapshot(db *gorm.DB, chainID string) ChainHealthSnapshot {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := rpcClient.NetInfo()
+			result, err := rpcClient.NetInfo(context.Background())
 			if err != nil || result == nil {
 				log.Printf("[health][%s] NetInfo() error: %v", chainID, err)
 				return
@@ -183,7 +184,7 @@ func FetchChainHealthSnapshot(db *gorm.DB, chainID string) ChainHealthSnapshot {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := rpcClient.NumUnconfirmedTxs()
+			result, err := rpcClient.NumUnconfirmedTxs(context.Background())
 			if err != nil || result == nil {
 				log.Printf("[health][%s] NumUnconfirmedTxs() error: %v", chainID, err)
 				return
@@ -316,7 +317,7 @@ func orInto(dst []uint64, src []uint64) []uint64 {
 // BitArrays from all peers into a map[validatorAddress]bool.
 // Returns nil on any non-fatal failure.
 func fetchPrecommitBitmap(rpcClient *FallbackRPCClient, valSet []ValidatorInfo) map[string]bool {
-	result, err := rpcClient.DumpConsensusState()
+	result, err := rpcClient.DumpConsensusState(context.Background())
 	if err != nil || result == nil {
 		log.Printf("[health] DumpConsensusState error: %v", err)
 		return nil
@@ -461,12 +462,12 @@ func parseConsensusRound(hrs string) int {
 
 func CalculateRecentValidatorStatus(db *gorm.DB, chainID string, lastNBlocks int) (map[string]ValidatorRate, int64, int64, error) {
 	type row struct {
-		Addr             string
-		Moniker          string
-		TotalBlocks      int
+		Addr              string
+		Moniker           string
+		TotalBlocks       int
 		ParticipatedCount int
-		FirstBlock       int64
-		LastBlock        int64
+		FirstBlock        int64
+		LastBlock         int64
 	}
 	var rows []row
 	err := db.Raw(`
@@ -599,7 +600,6 @@ func chainStatusEmoji(snap ChainHealthSnapshot) string {
 	return "🟢"
 }
 
-
 const reportSeparator = "---"
 
 func uptimeRateEmoji(rate float64) string {
@@ -630,7 +630,7 @@ func FormatMissedBlocksLast24h(rows []database.MissedBlockCount) string {
 		return ""
 	}
 	var sb strings.Builder
-	
+
 	sb.WriteString("Missed blocks last 24h:\n")
 	for _, r := range rows {
 		moniker := r.Moniker
@@ -652,7 +652,7 @@ func FormatDisabledReport(chainID string, snap ChainHealthSnapshot) string {
 	var sb strings.Builder
 	sb.WriteString(reportSeparator + "\n")
 	sb.WriteString(fmt.Sprintf("📊 [%s] Daily Summary — %s\n", chainID, date))
-	
+
 	sb.WriteString("⚫ Monitoring OFF")
 	if snap.LatestBlockHeight > 0 {
 		sb.WriteString(fmt.Sprintf(" — Last known block: #%d at %s UTC",

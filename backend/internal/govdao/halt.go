@@ -93,9 +93,9 @@ var haltVersionPattern = regexp.MustCompile(`^[A-Za-z0-9._+/-]+$`)
 
 // haltRPC is the part of the chain's RPC pool the halt watcher reads.
 type haltRPC interface {
-	Status() (*ctypes.ResultStatus, error)
-	ABCIQueryWithOptions(path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error)
-	Block(height *int64) (*ctypes.ResultBlock, error)
+	Status(ctx context.Context, heightGte *int64) (*ctypes.ResultStatus, error)
+	ABCIQueryWithOptions(ctx context.Context, path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error)
+	Block(ctx context.Context, height *int64) (*ctypes.ResultBlock, error)
 }
 
 // haltObservation is what the chain reports at one moment.
@@ -120,7 +120,7 @@ func (o haltObservation) scheduled() bool {
 // failover to a node behind, cannot pair a head with params of another state:
 // a node without that height answers an error and the poll is skipped.
 func readHaltParam(c haltRPC, path string, height int64) ([]byte, error) {
-	res, err := c.ABCIQueryWithOptions(path, nil, rpcclient.ABCIQueryOptions{Height: height})
+	res, err := c.ABCIQueryWithOptions(context.Background(), path, nil, rpcclient.ABCIQueryOptions{Height: height})
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +193,7 @@ func parseHaltMinVersion(raw []byte) (string, error) {
 // observeHalt reads the chain head, then the halt params at that height.
 func observeHalt(c haltRPC) (haltObservation, error) {
 	var obs haltObservation
-	st, err := c.Status()
+	st, err := c.Status(context.Background(), nil)
 	if err != nil {
 		return obs, fmt.Errorf("status: %w", err)
 	}
@@ -247,7 +247,7 @@ func blockPaceOver(c haltRPC, obs haltObservation, blocks int64) (time.Duration,
 		return 0, fmt.Errorf("chain too short to measure a pace (height %d)", obs.LatestHeight)
 	}
 	from := obs.LatestHeight - span
-	b, err := c.Block(&from)
+	b, err := c.Block(context.Background(), &from)
 	if err != nil {
 		return 0, fmt.Errorf("block %d: %w", from, err)
 	}

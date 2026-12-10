@@ -1,6 +1,7 @@
 package gnovalidator
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -47,7 +48,7 @@ func TestConfirmStall_FrozenActiveEndpointIsNotAChainHalt(t *testing.T) {
 	require.Equal(t, "frozen", pool.ActiveEndpoint())
 	assert.False(t, confirmStall("test-stall-frozen-rpc", 100))
 
-	status, err := pool.Status()
+	status, err := pool.Status(context.Background(), nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(140), status.SyncInfo.LatestBlockHeight, "the next poll must read the live endpoint")
 }
