@@ -1,6 +1,7 @@
 package gnovalidator
 
 import (
+	"context"
 	"errors"
 
 	rpcclient "github.com/gnolang/gno/tm2/pkg/bft/rpc/client"
@@ -19,62 +20,72 @@ type fakeRPCClient struct {
 	statusFunc func() (*ctypes.ResultStatus, error)
 }
 
-func (f *fakeRPCClient) Block(height *int64) (*ctypes.ResultBlock, error) {
+func (f *fakeRPCClient) Block(_ context.Context, height *int64) (*ctypes.ResultBlock, error) {
 	return f.blockFunc(*height)
 }
 
-func (f *fakeRPCClient) ABCIInfo() (*ctypes.ResultABCIInfo, error) { panic("not implemented") }
-func (f *fakeRPCClient) ABCIQuery(path string, data []byte) (*ctypes.ResultABCIQuery, error) {
+func (f *fakeRPCClient) ABCIInfo(_ context.Context) (*ctypes.ResultABCIInfo, error) {
+	panic("not implemented")
+}
+func (f *fakeRPCClient) ABCIQuery(_ context.Context, path string, data []byte) (*ctypes.ResultABCIQuery, error) {
 	panic("not implemented")
 }
 
-func (f *fakeRPCClient) ABCIQueryWithOptions(path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
+func (f *fakeRPCClient) ABCIQueryWithOptions(_ context.Context, path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) BroadcastTxCommit(tx types.Tx) (*ctypes.ResultBroadcastTxCommit, error) {
+func (f *fakeRPCClient) BroadcastTxCommit(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTxCommit, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) BroadcastTxAsync(tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
+func (f *fakeRPCClient) BroadcastTxAsync(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) BroadcastTxSync(tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
+func (f *fakeRPCClient) BroadcastTxSync(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) Genesis() (*ctypes.ResultGenesis, error) { panic("not implemented") }
-func (f *fakeRPCClient) BlockchainInfo(minHeight, maxHeight int64) (*ctypes.ResultBlockchainInfo, error) {
+func (f *fakeRPCClient) Genesis(_ context.Context) (*ctypes.ResultGenesis, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) Status() (*ctypes.ResultStatus, error) {
+func (f *fakeRPCClient) BlockchainInfo(_ context.Context, minHeight, maxHeight int64) (*ctypes.ResultBlockchainInfo, error) {
+	panic("not implemented")
+}
+func (f *fakeRPCClient) Status(_ context.Context, _ *int64) (*ctypes.ResultStatus, error) {
 	if f.statusFunc == nil {
 		panic("not implemented")
 	}
 	return f.statusFunc()
 }
-func (f *fakeRPCClient) NetInfo() (*ctypes.ResultNetInfo, error) { panic("not implemented") }
-func (f *fakeRPCClient) DumpConsensusState() (*ctypes.ResultDumpConsensusState, error) {
+func (f *fakeRPCClient) NetInfo(_ context.Context) (*ctypes.ResultNetInfo, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) ConsensusState() (*ctypes.ResultConsensusState, error) {
+func (f *fakeRPCClient) DumpConsensusState(_ context.Context) (*ctypes.ResultDumpConsensusState, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) ConsensusParams(height *int64) (*ctypes.ResultConsensusParams, error) {
+func (f *fakeRPCClient) ConsensusState(_ context.Context) (*ctypes.ResultConsensusState, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) Health() (*ctypes.ResultHealth, error) { panic("not implemented") }
-func (f *fakeRPCClient) UnconfirmedTxs(limit int) (*ctypes.ResultUnconfirmedTxs, error) {
+func (f *fakeRPCClient) ConsensusParams(_ context.Context, height *int64) (*ctypes.ResultConsensusParams, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) NumUnconfirmedTxs() (*ctypes.ResultUnconfirmedTxs, error) {
+func (f *fakeRPCClient) Health(_ context.Context) (*ctypes.ResultHealth, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) Tx(hash []byte) (*ctypes.ResultTx, error) { panic("not implemented") }
-func (f *fakeRPCClient) Validators(height *int64) (*ctypes.ResultValidators, error) {
+func (f *fakeRPCClient) UnconfirmedTxs(_ context.Context, limit int) (*ctypes.ResultUnconfirmedTxs, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) BlockResults(height *int64) (*ctypes.ResultBlockResults, error) {
+func (f *fakeRPCClient) NumUnconfirmedTxs(_ context.Context) (*ctypes.ResultUnconfirmedTxs, error) {
 	panic("not implemented")
 }
-func (f *fakeRPCClient) Commit(height *int64) (*ctypes.ResultCommit, error) {
+func (f *fakeRPCClient) Tx(_ context.Context, hash []byte) (*ctypes.ResultTx, error) {
+	panic("not implemented")
+}
+func (f *fakeRPCClient) Validators(_ context.Context, height *int64) (*ctypes.ResultValidators, error) {
+	panic("not implemented")
+}
+func (f *fakeRPCClient) BlockResults(_ context.Context, height *int64) (*ctypes.ResultBlockResults, error) {
+	panic("not implemented")
+}
+func (f *fakeRPCClient) Commit(_ context.Context, height *int64) (*ctypes.ResultCommit, error) {
 	panic("not implemented")
 }
 

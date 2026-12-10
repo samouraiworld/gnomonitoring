@@ -1,6 +1,7 @@
 package govdao
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -51,7 +52,7 @@ func (f *fakeHaltChain) setHalt(height int64, version string) {
 	f.minVersion = []byte(fmt.Sprintf("%q", version))
 }
 
-func (f *fakeHaltChain) Status() (*ctypes.ResultStatus, error) {
+func (f *fakeHaltChain) Status(_ context.Context, _ *int64) (*ctypes.ResultStatus, error) {
 	if f.queryErr != nil {
 		return nil, f.queryErr
 	}
@@ -62,7 +63,7 @@ func (f *fakeHaltChain) Status() (*ctypes.ResultStatus, error) {
 	}}, nil
 }
 
-func (f *fakeHaltChain) ABCIQueryWithOptions(path string, _ []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
+func (f *fakeHaltChain) ABCIQueryWithOptions(_ context.Context, path string, _ []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
 	if f.queryErr != nil {
 		return nil, f.queryErr
 	}
@@ -83,7 +84,7 @@ func (f *fakeHaltChain) ABCIQueryWithOptions(path string, _ []byte, opts rpcclie
 	return res, nil
 }
 
-func (f *fakeHaltChain) Block(height *int64) (*ctypes.ResultBlock, error) {
+func (f *fakeHaltChain) Block(_ context.Context, height *int64) (*ctypes.ResultBlock, error) {
 	if f.queryErr != nil {
 		return nil, f.queryErr
 	}

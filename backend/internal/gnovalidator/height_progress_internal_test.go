@@ -123,7 +123,7 @@ func newStagnationTestClient(heights []int64) *stagnationTestClient {
 	return c
 }
 
-func (c *stagnationTestClient) Status() (*ctypes.ResultStatus, error) {
+func (c *stagnationTestClient) Status(_ context.Context, _ *int64) (*ctypes.ResultStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.calls >= len(c.heights) {

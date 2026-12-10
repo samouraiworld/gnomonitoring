@@ -21,7 +21,7 @@ func TestCheckOnce_ReturnsToPrimaryOnceItRecovers(t *testing.T) {
 	})))
 
 	// Fail over to the backup.
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, "e1", c.ActiveEndpoint())
 
@@ -39,7 +39,7 @@ func TestCheckOnce_KeepsBackupWhilePrimaryIsStillDown(t *testing.T) {
 		"e0": e0, "e1": e1,
 	})))
 
-	_, err := c.ABCIInfo()
+	_, err := c.ABCIInfo(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, 1, c.checkOnce())
 	assert.Equal(t, "e1", c.ActiveEndpoint())
@@ -182,7 +182,7 @@ type hangingConn struct {
 	block chan struct{}
 }
 
-func (h *hangingConn) Status() (*ctypes.ResultStatus, error) {
+func (h *hangingConn) Status(_ context.Context, _ *int64) (*ctypes.ResultStatus, error) {
 	<-h.block
 	return nil, errors.New("unreachable")
 }
@@ -196,11 +196,11 @@ type countingConn struct {
 	calls int
 }
 
-func (c *countingConn) Status() (*ctypes.ResultStatus, error) {
+func (c *countingConn) Status(ctx context.Context, heightGte *int64) (*ctypes.ResultStatus, error) {
 	c.mu.Lock()
 	c.calls++
 	c.mu.Unlock()
-	return c.fakeConn.Status()
+	return c.fakeConn.Status(ctx, heightGte)
 }
 
 func (c *countingConn) count() int {

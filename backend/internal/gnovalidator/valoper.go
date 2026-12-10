@@ -95,7 +95,7 @@ func (e *realmError) Error() string { return e.msg }
 // literal, matching what the realm's Render entrypoint expects.
 func qevalRender(client chainquery.Client, arg string) (string, error) {
 	cmd := fmt.Sprintf("gno.land/r/gnops/valopers.Render(%q)", arg)
-	resp, err := client.RPCClient.ABCIQuery("vm/qeval", []byte(cmd))
+	resp, err := client.RPCClient.ABCIQuery(context.Background(), "vm/qeval", []byte(cmd))
 	if err != nil {
 		return "", err
 	}
@@ -372,7 +372,7 @@ func fetchMonikerFromStatus(rpcURL string) (addr, moniker string, err error) {
 	if err != nil {
 		return "", "", fmt.Errorf("NewHTTPClient: %w", err)
 	}
-	result, err := c.Status()
+	result, err := c.Status(context.Background(), nil)
 	if err != nil || result == nil {
 		return "", "", fmt.Errorf("Status(): %w", err)
 	}
@@ -440,7 +440,7 @@ func discoverMonikersFromPeers(db *gorm.DB, chainID string, rpcEndpoints []strin
 			continue
 		}
 
-		netInfo, err := c.NetInfo()
+		netInfo, err := c.NetInfo(context.Background())
 		if err != nil || netInfo == nil {
 			log.Printf("[valoper][%s] discovery: NetInfo(%s): %v", chainID, endpoint, err)
 			continue

@@ -1,6 +1,7 @@
 package rpcpool
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -32,7 +33,7 @@ type fakeConn struct {
 	calls *int
 }
 
-func (f *fakeConn) Status() (*ctypes.ResultStatus, error) {
+func (f *fakeConn) Status(_ context.Context, _ *int64) (*ctypes.ResultStatus, error) {
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
@@ -45,7 +46,7 @@ func (f *fakeConn) Status() (*ctypes.ResultStatus, error) {
 	return status, nil
 }
 
-func (f *fakeConn) ABCIInfo() (*ctypes.ResultABCIInfo, error) {
+func (f *fakeConn) ABCIInfo(_ context.Context) (*ctypes.ResultABCIInfo, error) {
 	if f.calls != nil {
 		*f.calls++
 	}
@@ -55,48 +56,60 @@ func (f *fakeConn) ABCIInfo() (*ctypes.ResultABCIInfo, error) {
 	return &ctypes.ResultABCIInfo{}, nil
 }
 
-func (f *fakeConn) ABCIQuery(path string, data []byte) (*ctypes.ResultABCIQuery, error) {
+func (f *fakeConn) ABCIQuery(_ context.Context, path string, data []byte) (*ctypes.ResultABCIQuery, error) {
 	panic("not implemented")
 }
 
-func (f *fakeConn) ABCIQueryWithOptions(path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
+func (f *fakeConn) ABCIQueryWithOptions(_ context.Context, path string, data []byte, opts rpcclient.ABCIQueryOptions) (*ctypes.ResultABCIQuery, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) BroadcastTxCommit(tx types.Tx) (*ctypes.ResultBroadcastTxCommit, error) {
+func (f *fakeConn) BroadcastTxCommit(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTxCommit, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) BroadcastTxAsync(tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
+func (f *fakeConn) BroadcastTxAsync(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) BroadcastTxSync(tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
+func (f *fakeConn) BroadcastTxSync(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) Genesis() (*ctypes.ResultGenesis, error) { panic("not implemented") }
-func (f *fakeConn) BlockchainInfo(minHeight, maxHeight int64) (*ctypes.ResultBlockchainInfo, error) {
+func (f *fakeConn) Genesis(_ context.Context) (*ctypes.ResultGenesis, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) Block(height *int64) (*ctypes.ResultBlock, error) { panic("not implemented") }
-func (f *fakeConn) BlockResults(height *int64) (*ctypes.ResultBlockResults, error) {
+func (f *fakeConn) BlockchainInfo(_ context.Context, minHeight, maxHeight int64) (*ctypes.ResultBlockchainInfo, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) Commit(height *int64) (*ctypes.ResultCommit, error) { panic("not implemented") }
-func (f *fakeConn) Tx(hash []byte) (*ctypes.ResultTx, error)           { panic("not implemented") }
-func (f *fakeConn) Validators(height *int64) (*ctypes.ResultValidators, error) {
+func (f *fakeConn) Block(_ context.Context, height *int64) (*ctypes.ResultBlock, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) NetInfo() (*ctypes.ResultNetInfo, error) { panic("not implemented") }
-func (f *fakeConn) DumpConsensusState() (*ctypes.ResultDumpConsensusState, error) {
+func (f *fakeConn) BlockResults(_ context.Context, height *int64) (*ctypes.ResultBlockResults, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) ConsensusState() (*ctypes.ResultConsensusState, error) { panic("not implemented") }
-func (f *fakeConn) ConsensusParams(height *int64) (*ctypes.ResultConsensusParams, error) {
+func (f *fakeConn) Commit(_ context.Context, height *int64) (*ctypes.ResultCommit, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) Health() (*ctypes.ResultHealth, error) { panic("not implemented") }
-func (f *fakeConn) UnconfirmedTxs(limit int) (*ctypes.ResultUnconfirmedTxs, error) {
+func (f *fakeConn) Tx(_ context.Context, hash []byte) (*ctypes.ResultTx, error) {
 	panic("not implemented")
 }
-func (f *fakeConn) NumUnconfirmedTxs() (*ctypes.ResultUnconfirmedTxs, error) {
+func (f *fakeConn) Validators(_ context.Context, height *int64) (*ctypes.ResultValidators, error) {
+	panic("not implemented")
+}
+func (f *fakeConn) NetInfo(_ context.Context) (*ctypes.ResultNetInfo, error) {
+	panic("not implemented")
+}
+func (f *fakeConn) DumpConsensusState(_ context.Context) (*ctypes.ResultDumpConsensusState, error) {
+	panic("not implemented")
+}
+func (f *fakeConn) ConsensusState(_ context.Context) (*ctypes.ResultConsensusState, error) {
+	panic("not implemented")
+}
+func (f *fakeConn) ConsensusParams(_ context.Context, height *int64) (*ctypes.ResultConsensusParams, error) {
+	panic("not implemented")
+}
+func (f *fakeConn) Health(_ context.Context) (*ctypes.ResultHealth, error) { panic("not implemented") }
+func (f *fakeConn) UnconfirmedTxs(_ context.Context, limit int) (*ctypes.ResultUnconfirmedTxs, error) {
+	panic("not implemented")
+}
+func (f *fakeConn) NumUnconfirmedTxs(_ context.Context) (*ctypes.ResultUnconfirmedTxs, error) {
 	panic("not implemented")
 }
 
@@ -174,7 +187,7 @@ func (f *flappingConn) fail() {
 	f.mu.Unlock()
 }
 
-func (f *flappingConn) ABCIInfo() (*ctypes.ResultABCIInfo, error) {
+func (f *flappingConn) ABCIInfo(_ context.Context) (*ctypes.ResultABCIInfo, error) {
 	f.mu.Lock()
 	entered, release := f.entered, f.release
 	f.entered = nil

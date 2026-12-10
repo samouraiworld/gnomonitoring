@@ -63,6 +63,20 @@ Entries are ordered newest-first within each section.
 
 ### Changed
 
+- **Backend builds against gno v1.8.1** — the backend's
+  `github.com/gnolang/gno` dependency moves from the August 2025 pseudo-version
+  `v0.0.0-20250813140035-2b22f0bd37c7` to the `v1.8.1` release, the version
+  gnoland-1 runs. The gno RPC client now takes a `context.Context` on every
+  call and `Status` takes a `heightGte` argument: the RPC pool (`rpcpool`)
+  follows the new `rpcclient.Client` interface, and every caller passes
+  `context.Background()` and a nil `heightGte`, so request timeouts and
+  results stay as before. `go mod tidy` also moves
+  `prometheus/client_golang` to v1.23.0 and adds the modules gno v1.8.1 needs
+  (`cosmos/ics23`, `cosmos/gogoproto`, `gtank/merlin`, OTLP trace exporter).
+  A smoke test decodes `status` and `block` answers captured from gnoland-1
+  through the pool and the gno HTTP client. `block_exporter/` is a separate
+  Go module with its own gno pin and is unchanged.
+
 - **Dev chain runs the gno-validator-tools devnet** — the `gnoland-test/`
   devnet (compose file, bootstrap, genesis, entrypoint, templates, reinit) is
   removed. `compose_dev_chain.yml` now mounts the single Samourai devnet of
