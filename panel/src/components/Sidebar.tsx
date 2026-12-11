@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { to: '/alerts', icon: '🔔', label: 'Alert History' },
   { to: '/monikers', icon: '🏷', label: 'Monikers' },
   { to: '/reports', icon: '📊', label: 'Reports' },
+  { to: '/realms', icon: '▦', label: 'Realm Usage' },
   { section: 'Users & Integrations' },
   { to: '/users', icon: '👤', label: 'Users' },
   { to: '/webhooks', icon: '🔗', label: 'Webhooks' },

@@ -74,3 +74,37 @@ export function levelBadgeClass(level: string): string {
     default: return 'badge-muted'
   }
 }
+
+const compactFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+
+/** Compact large counts: 1234567 → "1.2M" */
+export function formatCompact(n: number): string {
+  return compactFormat.format(n)
+}
+
+/** ugnot → GNOT with up to 6 decimals: 1500000 → "1.5 GNOT" */
+export function formatUgnot(ugnot: number): string {
+  const gnot = ugnot / 1_000_000
+  return `${gnot.toLocaleString('en-US', { maximumFractionDigits: 6 })} GNOT`
+}
+
+/** Signed byte delta: 2048 → "+2.0 KiB", -512 → "-512 B" */
+export function formatBytesDelta(bytes: number): string {
+  const sign = bytes > 0 ? '+' : bytes < 0 ? '-' : ''
+  const abs = Math.abs(bytes)
+  if (abs < 1024) return `${sign}${abs} B`
+  if (abs < 1024 * 1024) return `${sign}${(abs / 1024).toFixed(1)} KiB`
+  return `${sign}${(abs / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+/** Ratio 0..1 to a percent string; "—" when null (no calls). */
+export function formatRate(rate: number | null): string {
+  return rate == null ? '—' : `${(rate * 100).toFixed(1)}%`
+}
+
+/** ISO date to "2026-12-11 14:05 UTC" (realm usage days are UTC days). */
+export function formatUtc(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+}

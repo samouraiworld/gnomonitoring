@@ -18,6 +18,7 @@ import Webhooks from './pages/Webhooks'
 import Telegram from './pages/Telegram'
 import Schedules from './pages/Schedules'
 import GovDAO from './pages/GovDAO'
+import RealmUsage from './pages/RealmUsage'
 
 function AppRoutes() {
   return (
@@ -34,6 +35,7 @@ function AppRoutes() {
         <Route path="telegram" element={<Telegram />} />
         <Route path="schedules" element={<Schedules />} />
         <Route path="govdao" element={<GovDAO />} />
+        <Route path="realms" element={<RealmUsage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
