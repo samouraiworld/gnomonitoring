@@ -40,6 +40,8 @@ The check uses the retention settings in force. After a retention is raised,
 days pruned under the old setting stay missing until the window moves past
 them.
 
+All the figures of one answer come from one database snapshot.
+
 Public requests share a small pool of slots (4 at a time); a request that
 gets no slot within 10 seconds, or a database error, is a `503`. Answers carry `Cache-Control: no-store`.
 
@@ -60,6 +62,8 @@ Every period-based answer starts with:
     "starts_after_window": true,
     "ends_before_window": false,
     "partial_days": ["2026-12-09"],
+    "unrolled_days": [],
+    "daily_as_of": "2026-12-11T11:05:00Z",
     "pending_heights": 0
   }
 }
@@ -72,6 +76,13 @@ Every period-based answer starts with:
   (`disabled_at`), so the end of the window is not covered.
 - `coverage.partial_days`: UTC days of the window with blocks never counted
   (counting off for part of the day, heights dropped).
+- `coverage.unrolled_days`: UTC days of the window with stored blocks but no
+  hourly rollup yet: no daily figures for them so far.
+- `coverage.daily_as_of`: the oldest last rollup of the window days still
+  changing (a day is rolled up again every hour until 2 hours after its end).
+  Their daily figures miss the blocks stored since that time. `null` when no
+  day is still changing, or when one has never been rolled up (it is then in
+  `unrolled_days`).
 - `coverage.pending_heights`: heights of the window not fetched yet: exact for
   `24h`, as of the last hourly rollup for `7d` and `30d`.
 
@@ -123,7 +134,8 @@ Answer: the common fields and
 `?chain=&since=&limit=`
 
 - `since`: a block height (default 0); lists packages whose latest change
-  (submitted, enabled or rejected) is at or after it, latest first.
+  (submitted, enabled or rejected) is at or after it, latest first. There is
+  no cursor: to read past `limit`, raise `limit` or `since`.
 - `limit`: 1 to 200, default 50.
 
 Answer: `chain_id`, `since`, `limit`, `coverage`, and `packages`: `pkg_path`,

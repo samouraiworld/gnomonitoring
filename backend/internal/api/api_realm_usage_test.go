@@ -458,3 +458,23 @@ func TestRealmUsageAPI_CoverageEdges(t *testing.T) {
 	assert.True(t, top.Coverage.EndsBeforeWindow)
 	require.NotNil(t, top.Coverage.DisabledAt)
 }
+
+// Coverage says when the daily figures lag the stored blocks.
+func TestRealmUsageAPI_CoverageFreshness(t *testing.T) {
+	realmUsageTestChains(t)
+	db := testoutils.NewTestDB(t)
+	seedRealmUsageAPI(t, db)
+	h := ruServer(db)
+
+	// Rolled up at seed time; today is still queued (not settled).
+	top := ruDecode[realmTopJSON](t, ruGet(t, h, "/api/realms/top?period=7d"))
+	assert.Empty(t, top.Coverage.UnrolledDays)
+	require.NotNil(t, top.Coverage.DailyAsOf)
+
+	// A block on a day never rolled up: that day has no daily figures yet.
+	require.NoError(t, database.StoreRealmUsageBlock(db, ruChain, 40, time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC),
+		database.RealmUsageRecords{Msgs: []database.RealmMsg{{MsgType: database.RealmMsgTypeCall, PkgPath: ruRealm, Caller: "g1zedcaller", Success: true}}}))
+	top = ruDecode[realmTopJSON](t, ruGet(t, h, "/api/realms/top?period=7d"))
+	assert.Equal(t, []string{"2026-12-08"}, top.Coverage.UnrolledDays)
+	assert.Nil(t, top.Coverage.DailyAsOf)
+}

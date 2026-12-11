@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -153,6 +154,14 @@ type realmCoverageJSON struct {
 	// PartialDays lists the UTC days of the window with blocks never
 	// counted (counting off for part of the day, heights dropped).
 	PartialDays []string `json:"partial_days"`
+	// UnrolledDays lists the UTC days of the window queued for the hourly
+	// rollup and never rolled up yet: no daily figures for them so far.
+	UnrolledDays []string `json:"unrolled_days"`
+	// DailyAsOf is the oldest last rollup of the window days still queued
+	// (a day stays queued until 2 hours after its end): the daily figures of
+	// those days miss the blocks stored since then. Null when none is queued
+	// or one was never rolled up (see UnrolledDays).
+	DailyAsOf *time.Time `json:"daily_as_of"`
 	// PendingHeights counts heights of the window not fetched yet: exact
 	// for 24h, as of the last hourly rollup for whole days.
 	PendingHeights int64 `json:"pending_heights"`
@@ -403,7 +412,12 @@ func (a *realmUsageAPI) public(q realmQuery) http.HandlerFunc {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		// Wait for a slot no longer than a query may run.
+		chainID, err := GetChainIDFromRequest(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// One deadline for the wait for a slot and the queries.
 		ctx, cancel := context.WithTimeout(r.Context(), realmUsageQueryTimeout)
 		defer cancel()
 		select {
@@ -413,13 +427,13 @@ func (a *realmUsageAPI) public(q realmQuery) http.HandlerFunc {
 			http.Error(w, "Realm usage data temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		a.serve(w, r, q)
+		a.run(ctx, w, r, chainID, q)
 	}
 }
 
-// serve checks the chain, runs q with a bounded context and writes the
-// answer. Admin routes call it directly: CORS, auth and the method are
-// handled by the admin router.
+// serve checks the chain and runs q under the query deadline. Admin routes
+// call it directly: CORS, auth and the method are handled by the admin
+// router.
 func (a *realmUsageAPI) serve(w http.ResponseWriter, r *http.Request, q realmQuery) {
 	chainID, err := GetChainIDFromRequest(r)
 	if err != nil {
@@ -428,7 +442,19 @@ func (a *realmUsageAPI) serve(w http.ResponseWriter, r *http.Request, q realmQue
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), realmUsageQueryTimeout)
 	defer cancel()
-	out, err := q(a.db.WithContext(ctx), chainID, r)
+	a.run(ctx, w, r, chainID, q)
+}
+
+// run executes q in one read-only REPEATABLE READ transaction, so every
+// query of an answer sees the same snapshot even if the hourly rollup
+// replaces a day's rows meanwhile, and writes the answer.
+func (a *realmUsageAPI) run(ctx context.Context, w http.ResponseWriter, r *http.Request, chainID string, q realmQuery) {
+	var out any
+	err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var qerr error
+		out, qerr = q(tx, chainID, r)
+		return qerr
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	var bad errRealmBadRequest
 	if errors.As(err, &bad) {
 		http.Error(w, bad.msg, http.StatusBadRequest)
@@ -470,7 +496,7 @@ func (a *realmUsageAPI) window(db *gorm.DB, chainID string, r *http.Request) (re
 // days are whole UTC days; with exact set (a rolling window), pending heights
 // are counted within [from, to) exactly rather than over whole days.
 func realmCoverage(db *gorm.DB, chainID string, from, to time.Time, exact bool) (realmCoverageJSON, error) {
-	cov := realmCoverageJSON{PartialDays: []string{}}
+	cov := realmCoverageJSON{PartialDays: []string{}, UnrolledDays: []string{}}
 	ch, err := database.GetRealmUsageChain(db, chainID)
 	if err != nil {
 		return cov, err
@@ -492,12 +518,23 @@ func realmCoverage(db *gorm.DB, chainID string, from, to time.Time, exact bool) 
 		return cov, err
 	}
 	for _, d := range days {
+		day := d.Day.UTC().Format("2006-01-02")
 		if d.Partial {
-			cov.PartialDays = append(cov.PartialDays, d.Day.UTC().Format("2006-01-02"))
+			cov.PartialDays = append(cov.PartialDays, day)
+		}
+		if d.NeedsRollup && !d.Sealed {
+			if d.RolledUpAt == nil {
+				cov.UnrolledDays = append(cov.UnrolledDays, day)
+			} else if at := d.RolledUpAt.UTC(); cov.DailyAsOf == nil || at.Before(*cov.DailyAsOf) {
+				cov.DailyAsOf = &at
+			}
 		}
 		if !exact {
 			cov.PendingHeights += d.PendingHeights
 		}
+	}
+	if len(cov.UnrolledDays) > 0 {
+		cov.DailyAsOf = nil
 	}
 	if exact {
 		if cov.PendingHeights, err = database.CountRealmUsagePending(db, chainID, from, to); err != nil {
