@@ -187,6 +187,21 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Realm usage panel page** — new admin panel page `Realm Usage`
+  (`/realms`) over the realm usage API: chain and period selectors (`24h`,
+  `7d`, `30d`), summary tiles (transactions, gas, fees, storage growth,
+  active realms), the top realms table sorted by calls, failures, callers,
+  gas, fees or storage, the new packages list, and a realm page with daily
+  (or hourly for `24h`) trends of calls, failure rate, gas and storage
+  growth, top functions, top error kinds and top callers. Caller addresses
+  come only from the admin route `/admin/realms/callers`. The page states
+  the answer's coverage instead of showing partial figures as complete:
+  flag off, counting started or stopped inside the window, partial and
+  not-yet-rolled-up days, pending heights, raw-retention limits; buckets
+  before counting started read "not counted", not zero, and gas with an
+  evenly split part (multi-message transactions) is marked "≈". The panel
+  dev server now also proxies `/api` to the local backend.
+
 - **Realm usage read API** — four public, rate-limited routes over the realm
   usage tables, counts only: `GET /api/realms/top` (realms ranked by calls,
   gas, fees, distinct callers, storage growth or failures), `GET
