@@ -9,6 +9,19 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Go 1.26.12 and golang.org/x/net v0.64.0** — move every Go pin (backend
+  and block_exporter `toolchain`, Dockerfiles, rehearsal images, workflows,
+  docs) from 1.26.11 to 1.26.12 for GO-2026-7037, GO-2026-7051 and
+  GO-2026-7052 in the standard library (`net/http`, `net/http/httputil`,
+  `mime/multipart`). In the backend and block_exporter modules, update
+  golang.org/x/net from v0.62.0 to v0.64.0 for the x/net side of
+  GO-2026-7051 (`idna`) and GO-2026-7052 (`http2`); x/net v0.64.0 requires
+  golang.org/x/crypto v0.60.0, so x/crypto moves from v0.59.0 too. The
+  module-level inventory still lists GO-2026-7038, fixed only in go1.27.5:
+  on Go 1.26 it affects only the experimental `encoding/json/v2`, which no
+  package imports, so the gate does not block on it. No gnomonitoring code
+  change.
+
 - **Panel dependency and runtime image fixes** — in `panel/`, update
   `react-router-dom` and `react-router` from 7.18.2 to 7.18.7 (GHSA-2rq8-3rm6-2w8f,
   GHSA-qhgm-jj2j-75wj and four older react-router advisories) and the
