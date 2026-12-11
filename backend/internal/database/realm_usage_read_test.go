@@ -305,7 +305,7 @@ func TestRealmUsageRead_RejectsBadArguments(t *testing.T) {
 	db := testoutils.NewTestDB(t)
 	week := readDays("2026-12-05", "2026-12-12")
 
-	_, err := database.ListRealmUsageTop(db, "c", week, "calls; DROP TABLE realm_msgs", 10)
+	_, err := database.ListRealmUsageTop(db, "c", week, "calls; DROP TABLE x", 10)
 	require.Error(t, err)
 	_, err = database.ListRealmUsageTop(db, "c", week, "calls", 0)
 	require.Error(t, err)
