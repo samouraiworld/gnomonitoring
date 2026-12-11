@@ -311,13 +311,13 @@ func TestRollupRealmUsage_DaysWithStoredBlocks(t *testing.T) {
 	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 2, today, rec))
 	// A block of 6 days ago stored late: rolled up.
 	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 3, day(6).Add(time.Hour), rec))
-	// A pending height alone does not make its day rolled up.
+	// A pending height queues its day too: the rollup records it as pending.
 	require.NoError(t, database.MarkRealmUsageBlockPending(db, "gnoland-1", 4, day(3).Add(time.Hour)))
 
-	// Days without stored blocks keep their daily rows, as after their raw
-	// rows were pruned (or the raw retention was raised): 9 days ago and the
-	// pending-only day. A day with stored blocks is rebuilt: a realm with no
-	// raw rows that day loses its row.
+	// Days not queued keep their daily rows, as after their raw rows were
+	// pruned (or the raw retention was raised): 9 days ago. A queued day is
+	// rebuilt: a realm with no raw rows that day loses its row, also on the
+	// pending-only day.
 	require.NoError(t, db.Create(&database.RealmUsageDaily{ChainID: "gnoland-1", Day: day(9), PkgPath: realm, Calls: 99}).Error)
 	require.NoError(t, db.Create(&database.RealmUsageDaily{ChainID: "gnoland-1", Day: day(3), PkgPath: realm, Calls: 42}).Error)
 	require.NoError(t, db.Create(&database.RealmUsageDaily{ChainID: "gnoland-1", Day: day(1), PkgPath: "gno.land/r/demo/stale", Calls: 7}).Error)
@@ -329,8 +329,24 @@ func TestRollupRealmUsage_DaysWithStoredBlocks(t *testing.T) {
 	require.Equal(t, int64(1), y[realm].Calls)
 	require.NotContains(t, y, "gno.land/r/demo/stale")
 	require.Equal(t, int64(1), dailyByRealm(t, db, "gnoland-1", day(6))[realm].Calls)
-	require.Equal(t, int64(42), dailyByRealm(t, db, "gnoland-1", day(3))[realm].Calls)
+	require.NotContains(t, dailyByRealm(t, db, "gnoland-1", day(3)), realm)
 	require.Equal(t, int64(99), dailyByRealm(t, db, "gnoland-1", day(9))[realm].Calls)
+	states, err := database.GetRealmUsageDays(db, "gnoland-1", day(6), today)
+	require.NoError(t, err)
+	byDay := map[string]database.RealmUsageDay{}
+	for _, s := range states {
+		byDay[s.Day.Format("2006-01-02")] = s
+	}
+	require.Len(t, byDay, 4)
+	require.Equal(t, int64(1), byDay[day(3).Format("2006-01-02")].PendingHeights)
+	require.False(t, byDay[day(3).Format("2006-01-02")].Complete)
+	require.False(t, byDay[day(3).Format("2006-01-02")].NeedsRollup)
+	// Day 6 has a stored block but no participation row: not complete.
+	require.False(t, byDay[day(6).Format("2006-01-02")].Complete)
+	require.False(t, byDay[day(6).Format("2006-01-02")].NeedsRollup)
+	// Today is not settled: rolled up, still queued, not complete.
+	require.False(t, byDay[today.Format("2006-01-02")].Complete)
+	require.True(t, byDay[today.Format("2006-01-02")].NeedsRollup)
 
 	// A late block of a day before the raw cutoff (12-03) is not rolled up:
 	// that day's daily rows stay as they were, and the prune drops the block.

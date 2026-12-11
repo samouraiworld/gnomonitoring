@@ -482,6 +482,8 @@ func (f *headFollower) syncTo(db *gorm.DB, client chainquery.Client, chainID str
 			log.Printf("[monitor][%s] failed to save participation at height %d, retrying on the next pass: %v", chainID, h, err)
 			return false
 		}
+		// After the save: realm usage never delays or changes participation.
+		observeRealmUsage(chainID, h, fb, true)
 	}
 	return true
 }
@@ -1040,6 +1042,7 @@ func StartValidatorMonitoring(ctx context.Context, db *gorm.DB, chainID string, 
 	}
 
 	WatchNewValidators(ctx, db, chainID, client, chainCfg, t.NewValidatorScan())
+	StartRealmUsage(ctx, db, chainID, client)
 	CollectParticipation(ctx, db, chainID, client)
 	WatchValidatorAlerts(ctx, db, chainID, t.AlertCheckInterval())
 	WatchLatencyAlerts(ctx, db, chainID)

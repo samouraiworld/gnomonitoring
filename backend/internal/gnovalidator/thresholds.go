@@ -3,6 +3,7 @@ package gnovalidator
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
@@ -129,6 +130,13 @@ func LoadThresholds(db *gorm.DB) {
 		RealmUsageDetailRetentionDays:    database.GetAdminConfigInt(db, "realm_usage_retention_detail_days", defaultRealmUsageDetailRetentionDays),
 		RealmUsageDailyRetentionDays:     database.GetAdminConfigInt(db, "realm_usage_retention_daily_days", defaultRealmUsageDailyRetentionDays),
 	}
+	if enabledChains, err := database.GetRealmUsageEnabledChains(db); err != nil {
+		// Keep the flags already loaded: a failed read must not turn realm
+		// usage off (and record a disable) on every chain.
+		log.Printf("[thresholds] realm usage flags not read, previous flags kept: %v", err)
+	} else {
+		realmUsageEnabledChains.Store(&enabledChains)
+	}
 	activeThresholds = sanitizeRealmUsageRetention(sanitizeBFTThresholds(sanitizeLatencyThresholds(loaded)))
 	log.Printf("[thresholds] loaded: warning=%d critical=%d resend_critical=%dh resend_warning=%dh stagnation_first=%ds stagnation_repeat=%dmin",
 		activeThresholds.WarningThreshold,
@@ -138,6 +146,23 @@ func LoadThresholds(db *gorm.DB) {
 		activeThresholds.StagnationFirstAlertSeconds,
 		activeThresholds.StagnationRepeatMinutes,
 	)
+}
+
+// realmUsageEnabledChains holds the chains whose admin flag
+// realm_usage_enabled.<chain_id> is on (default off), loaded with the
+// thresholds. Kept out of Thresholds so that struct stays comparable. The
+// map is never changed after it is stored.
+var realmUsageEnabledChains atomic.Pointer[map[string]bool]
+
+// realmUsageFlag reports whether the realm usage flag of chainID is on, and
+// whether the flags were ever loaded (known is false when every read of
+// them failed since startup).
+func realmUsageFlag(chainID string) (on, known bool) {
+	m := realmUsageEnabledChains.Load()
+	if m == nil {
+		return false, false
+	}
+	return (*m)[chainID], true
 }
 
 // GetThresholds returns a snapshot of the current threshold values.

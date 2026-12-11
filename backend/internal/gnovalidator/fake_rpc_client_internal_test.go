@@ -2,6 +2,7 @@ package gnovalidator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 
@@ -21,6 +22,9 @@ type fakeRPCClient struct {
 	blockFunc func(height int64) (*ctypes.ResultBlock, error)
 	// statusFunc, when set, serves Status(); otherwise Status panics.
 	statusFunc func() (*ctypes.ResultStatus, error)
+	// blockResultsFunc, when set, serves BlockResultsRaw (the raw
+	// /block_results the realm usage worker reads); otherwise it panics.
+	blockResultsFunc func(height int64) ([]byte, error)
 
 	calls rpcCallCounter
 }
@@ -69,6 +73,16 @@ func (f *fakeRPCClient) Block(_ context.Context, height *int64) (*ctypes.ResultB
 	f.calls.record("block")
 	f.calls.recordBlock(*height)
 	return f.blockFunc(*height)
+}
+
+// BlockResultsRaw is the raw /block_results call chainquery.Client makes
+// through the RPC pool. Counted as "block_results".
+func (f *fakeRPCClient) BlockResultsRaw(_ context.Context, height int64) (json.RawMessage, error) {
+	f.calls.record("block_results")
+	if f.blockResultsFunc == nil {
+		panic("not implemented")
+	}
+	return f.blockResultsFunc(height)
 }
 
 func (f *fakeRPCClient) ABCIInfo(_ context.Context) (*ctypes.ResultABCIInfo, error) {

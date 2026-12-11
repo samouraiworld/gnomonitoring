@@ -93,6 +93,13 @@ func maintainRealmUsage(db *gorm.DB, chainID string) error {
 	defer cancel()
 	db = db.WithContext(ctx)
 
+	// A purge of the chain waits for this step, and this step for it.
+	return database.WithRealmUsageWrite(chainID, func() error {
+		return maintainRealmUsageLocked(db, chainID)
+	})
+}
+
+func maintainRealmUsageLocked(db *gorm.DB, chainID string) error {
 	now := time.Now().UTC()
 	t := GetThresholds()
 	pruned, pruneErr := database.PruneRealmUsage(db, chainID, database.RealmUsageRetention{
