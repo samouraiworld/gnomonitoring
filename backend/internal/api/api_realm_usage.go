@@ -20,6 +20,12 @@ import (
 
 const realmUsageQueryTimeout = 10 * time.Second
 
+// realmUsageMaxConcurrent caps the public realm usage requests running at
+// once, across all clients: each runs several aggregates on the Postgres
+// pool the alerting loop shares (20 connections), and the per-IP rate limit
+// alone does not bound the total.
+const realmUsageMaxConcurrent = 4
+
 // Limits of the list parameters: default and maximum.
 const (
 	realmTopDefaultLimit      = 20
@@ -104,15 +110,15 @@ func currentRealmRetention(now time.Time) realmRetention {
 func (rr realmRetention) checkMain(w realmWindow) error {
 	if w.rng.Raw {
 		if w.from.Before(rr.raw) {
-			return badRealmParam("period %s is longer than the %d days raw realm usage rows are kept", w.period, rr.t.RealmUsageRawRetentionDays)
+			return badRealmParam("period %s is longer than the realm usage data retention (%d days)", w.period, rr.t.RealmUsageRawRetentionDays)
 		}
 		return nil
 	}
 	if w.from.Before(rr.daily) {
-		return badRealmParam("period %s is longer than the %d days realm_usage_daily keeps", w.period, rr.t.RealmUsageDailyRetentionDays)
+		return badRealmParam("period %s is longer than the realm usage data retention (%d days)", w.period, rr.t.RealmUsageDailyRetentionDays)
 	}
 	if w.from.Before(rr.detail) {
-		return badRealmParam("period %s is longer than the %d days realm_callers_daily and realm_func_daily keep", w.period, rr.t.RealmUsageDetailRetentionDays)
+		return badRealmParam("period %s is longer than the realm usage data retention (%d days)", w.period, rr.t.RealmUsageDetailRetentionDays)
 	}
 	return nil
 }
@@ -141,11 +147,14 @@ type realmCoverageJSON struct {
 	// StartsAfterWindow is true when counting started after the window
 	// start: the window is only partly covered.
 	StartsAfterWindow bool `json:"starts_after_window"`
+	// EndsBeforeWindow is true when counting is off since before the window
+	// end: the end of the window is not covered.
+	EndsBeforeWindow bool `json:"ends_before_window"`
 	// PartialDays lists the UTC days of the window with blocks never
 	// counted (counting off for part of the day, heights dropped).
 	PartialDays []string `json:"partial_days"`
-	// PendingHeights counts heights of the window not fetched yet, as of
-	// the last hourly rollup.
+	// PendingHeights counts heights of the window not fetched yet: exact
+	// for 24h, as of the last hourly rollup for whole days.
 	PendingHeights int64 `json:"pending_heights"`
 }
 
@@ -359,10 +368,12 @@ func parseRealmSort(r *http.Request) (string, error) {
 type realmUsageAPI struct {
 	db  *gorm.DB
 	now func() time.Time
+	// slots bounds the public requests running at once.
+	slots chan struct{}
 }
 
 func newRealmUsageAPI(db *gorm.DB) *realmUsageAPI {
-	return &realmUsageAPI{db: db, now: time.Now}
+	return &realmUsageAPI{db: db, now: time.Now, slots: make(chan struct{}, realmUsageMaxConcurrent)}
 }
 
 // registerRealmUsageRoutes adds the public realm usage routes through the
@@ -390,6 +401,16 @@ func (a *realmUsageAPI) public(q realmQuery) http.HandlerFunc {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET, OPTIONS")
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// Wait for a slot no longer than a query may run.
+		ctx, cancel := context.WithTimeout(r.Context(), realmUsageQueryTimeout)
+		defer cancel()
+		select {
+		case a.slots <- struct{}{}:
+			defer func() { <-a.slots }()
+		case <-ctx.Done():
+			http.Error(w, "Realm usage data temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		a.serve(w, r, q)
@@ -434,7 +455,7 @@ func (a *realmUsageAPI) window(db *gorm.DB, chainID string, r *http.Request) (re
 	if err := rr.checkMain(w); err != nil {
 		return realmWindow{}, realmRetention{}, realmWindowJSON{}, err
 	}
-	cov, err := realmCoverage(db, chainID, w.from, w.to)
+	cov, err := realmCoverage(db, chainID, w.from, w.to, w.rng.Raw)
 	if err != nil {
 		return realmWindow{}, realmRetention{}, realmWindowJSON{}, err
 	}
@@ -445,8 +466,10 @@ func (a *realmUsageAPI) window(db *gorm.DB, chainID string, r *http.Request) (re
 	return w, rr, realmWindowJSON{ChainID: chainID, Period: w.period, From: w.from, To: w.to, Source: source, Coverage: cov}, nil
 }
 
-// realmCoverage tells how much of [from, to] realm usage counted.
-func realmCoverage(db *gorm.DB, chainID string, from, to time.Time) (realmCoverageJSON, error) {
+// realmCoverage tells how much of [from, to] realm usage counted. Partial
+// days are whole UTC days; with exact set (a rolling window), pending heights
+// are counted within [from, to) exactly rather than over whole days.
+func realmCoverage(db *gorm.DB, chainID string, from, to time.Time, exact bool) (realmCoverageJSON, error) {
 	cov := realmCoverageJSON{PartialDays: []string{}}
 	ch, err := database.GetRealmUsageChain(db, chainID)
 	if err != nil {
@@ -463,6 +486,7 @@ func realmCoverage(db *gorm.DB, chainID string, from, to time.Time) (realmCovera
 		cov.DisabledAt = &d
 	}
 	cov.StartsAfterWindow = first.After(from)
+	cov.EndsBeforeWindow = ch.DisabledAt != nil && ch.DisabledAt.Before(to)
 	days, err := database.GetRealmUsageDays(db, chainID, from, to)
 	if err != nil {
 		return cov, err
@@ -471,7 +495,14 @@ func realmCoverage(db *gorm.DB, chainID string, from, to time.Time) (realmCovera
 		if d.Partial {
 			cov.PartialDays = append(cov.PartialDays, d.Day.UTC().Format("2006-01-02"))
 		}
-		cov.PendingHeights += d.PendingHeights
+		if !exact {
+			cov.PendingHeights += d.PendingHeights
+		}
+	}
+	if exact {
+		if cov.PendingHeights, err = database.CountRealmUsagePending(db, chainID, from, to); err != nil {
+			return cov, err
+		}
 	}
 	return cov, nil
 }
@@ -553,17 +584,22 @@ func (a *realmUsageAPI) realm(db *gorm.DB, chainID string, r *http.Request) (any
 	return out, nil
 }
 
-// realmPackageStatus is the furthest state a package reached: rejected,
-// enabled, or submitted (waiting).
+// realmPackageStatus is the state of a package's latest change: the
+// highest of its submitted, enabled and rejected heights (heights only move
+// forward, so a package rejected then submitted again is "submitted"). On a
+// tie, rejected wins over enabled, enabled over submitted.
 func realmPackageStatus(p database.RealmPackage) string {
-	switch {
-	case p.RejectedHeight != nil:
-		return "rejected"
-	case p.EnabledHeight != nil:
-		return "enabled"
-	default:
-		return "submitted"
+	status, best := "submitted", int64(-1)
+	if p.SubmittedHeight != nil {
+		best = *p.SubmittedHeight
 	}
+	if p.EnabledHeight != nil && *p.EnabledHeight >= best {
+		status, best = "enabled", *p.EnabledHeight
+	}
+	if p.RejectedHeight != nil && *p.RejectedHeight >= best {
+		status = "rejected"
+	}
+	return status
 }
 
 func (a *realmUsageAPI) packages(db *gorm.DB, chainID string, r *http.Request) (any, error) {
@@ -580,7 +616,7 @@ func (a *realmUsageAPI) packages(db *gorm.DB, chainID string, r *http.Request) (
 		return nil, err
 	}
 	now := a.now().UTC()
-	cov, err := realmCoverage(db, chainID, now, now)
+	cov, err := realmCoverage(db, chainID, now, now, false)
 	if err != nil {
 		return nil, err
 	}

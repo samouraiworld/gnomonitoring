@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -395,4 +396,65 @@ func TestRealmUsageAPI_AdminCallers(t *testing.T) {
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestRealmPackageStatus_LatestChangeWins(t *testing.T) {
+	h := func(n int64) *int64 { return &n }
+	for _, tc := range []struct {
+		p    database.RealmPackage
+		want string
+	}{
+		{database.RealmPackage{SubmittedHeight: h(5)}, "submitted"},
+		{database.RealmPackage{SubmittedHeight: h(5), EnabledHeight: h(6)}, "enabled"},
+		{database.RealmPackage{SubmittedHeight: h(5), RejectedHeight: h(6)}, "rejected"},
+		// Rejected, then submitted again at the same path.
+		{database.RealmPackage{SubmittedHeight: h(9), RejectedHeight: h(6)}, "submitted"},
+		{database.RealmPackage{SubmittedHeight: h(9), EnabledHeight: h(10), RejectedHeight: h(6)}, "enabled"},
+		{database.RealmPackage{EnabledHeight: h(7)}, "enabled"},
+		{database.RealmPackage{SubmittedHeight: h(7), EnabledHeight: h(7)}, "enabled"},
+	} {
+		assert.Equal(t, tc.want, realmPackageStatus(tc.p), "%+v", tc.p)
+	}
+}
+
+// The public routes share a bounded number of running requests: a request
+// that finds no slot before its deadline is answered 503.
+func TestRealmUsageAPI_ConcurrencyCap(t *testing.T) {
+	realmUsageTestChains(t)
+	db := testoutils.NewTestDB(t)
+	api := newRealmUsageAPI(db)
+	for i := 0; i < realmUsageMaxConcurrent; i++ {
+		api.slots <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	api.public(api.summary).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/realms/summary", nil).WithContext(ctx))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+	<-api.slots
+	w = httptest.NewRecorder()
+	api.public(api.summary).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/realms/summary", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Len(t, api.slots, realmUsageMaxConcurrent-1, "the slot is released")
+}
+
+func TestRealmUsageAPI_CoverageEdges(t *testing.T) {
+	realmUsageTestChains(t)
+	db := testoutils.NewTestDB(t)
+	seedRealmUsageAPI(t, db)
+	h := ruServer(db)
+	// Pending heights: one 23 h ago (in the 24h window), one 25 h ago (same
+	// UTC day as the window start, but before it).
+	require.NoError(t, database.MarkRealmUsageBlockPending(db, ruChain, 210, ruNow.Add(-23*time.Hour)))
+	require.NoError(t, database.MarkRealmUsageBlockPending(db, ruChain, 205, ruNow.Add(-25*time.Hour)))
+	top := ruDecode[realmTopJSON](t, ruGet(t, h, "/api/realms/top?period=24h"))
+	assert.Equal(t, int64(1), top.Coverage.PendingHeights)
+	assert.False(t, top.Coverage.EndsBeforeWindow)
+
+	require.NoError(t, database.DisableRealmUsageChain(db, ruChain, 220, ruNow.Add(-time.Hour)))
+	top = ruDecode[realmTopJSON](t, ruGet(t, h, "/api/realms/top?period=7d"))
+	assert.False(t, top.Coverage.Enabled)
+	assert.True(t, top.Coverage.EndsBeforeWindow)
+	require.NotNil(t, top.Coverage.DisabledAt)
 }

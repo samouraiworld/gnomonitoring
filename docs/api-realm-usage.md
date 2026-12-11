@@ -14,7 +14,9 @@ and only from the height it was turned on (no history import).
 
 The public routes return counts only. Caller addresses and package creators
 never appear in a public answer; the per-address list is only in
-`/admin/realms/callers`.
+`/admin/realms/callers`. A package path is the package's on-chain name and is
+returned as is, including a path under an address namespace
+(`gno.land/r/g1.../x`).
 
 ## Common parameters
 
@@ -34,7 +36,12 @@ rows only (error kinds, transaction counts) are clamped to the raw retention
 (`realm_usage_retention_raw_days`, default 7 days) and say so with `since`
 and `retention_limited: true`.
 
-A database error is a `503`. Answers carry `Cache-Control: no-store`.
+The check uses the retention settings in force. After a retention is raised,
+days pruned under the old setting stay missing until the window moves past
+them.
+
+Public requests share a small pool of slots (4 at a time); a request that
+gets no slot within 10 seconds, or a database error, is a `503`. Answers carry `Cache-Control: no-store`.
 
 ## Common answer fields
 
@@ -51,6 +58,7 @@ Every period-based answer starts with:
     "enabled": true,
     "first_enabled_at": "2026-12-09T12:00:00Z",
     "starts_after_window": true,
+    "ends_before_window": false,
     "partial_days": ["2026-12-09"],
     "pending_heights": 0
   }
@@ -60,10 +68,12 @@ Every period-based answer starts with:
 - `source`: `raw` for `24h`, `daily` otherwise.
 - `coverage.starts_after_window`: counting started after `from`, so the window
   is only partly covered.
+- `coverage.ends_before_window`: counting is off since before `to`
+  (`disabled_at`), so the end of the window is not covered.
 - `coverage.partial_days`: UTC days of the window with blocks never counted
   (counting off for part of the day, heights dropped).
-- `coverage.pending_heights`: heights of the window not fetched yet, as of the
-  last hourly rollup.
+- `coverage.pending_heights`: heights of the window not fetched yet: exact for
+  `24h`, as of the last hourly rollup for `7d` and `30d`.
 
 Realm totals use these fields:
 
@@ -101,7 +111,8 @@ Answer: the common fields and
 
 - `totals`: realm totals; zero when the realm has no activity in the window;
 - `series_bucket` (`hour` for `24h`, `day` otherwise) and `series`: one point
-  per bucket with activity (`bucket`, `calls`, `calls_failed`, `gas_used`,
+  per bucket with activity, in UTC (a `24h` series can hold 25 hours, the
+  first and last partial) (`bucket`, `calls`, `calls_failed`, `gas_used`,
   `gas_estimated`, `fees_ugnot`, `storage_bytes_delta`);
 - `top_functions`: up to 10 `{func, calls, failures}`;
 - `top_error_kinds`: `{since, retention_limited, kinds}`, up to 10
@@ -132,7 +143,9 @@ Answer: the common fields and
 - `active_realms`: realms and packages with activity, `run` excluded;
 - `transactions`: `{since, retention_limited, txs, txs_failed,
   tx_failure_rate}` from the raw rows, every transaction (bank sends
-  included).
+  included). Read live: for `7d` and `30d` it can be up to an hour ahead of
+  the totals, which come from the hourly rollup (the same holds for
+  `top_error_kinds`).
 
 ## `GET /admin/realms/callers`
 

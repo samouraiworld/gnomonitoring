@@ -275,8 +275,9 @@ type RealmUsagePoint struct {
 }
 
 // ListRealmUsageSeries returns the series of one realm over a range: one
-// point per hour with rows for a raw range, one per day with rows for a
-// daily range, oldest first. Buckets with no row are left out.
+// point per UTC hour with rows for a raw range (whatever the session time
+// zone), one per day with rows for a daily range, oldest first. Buckets with
+// no row are left out.
 func ListRealmUsageSeries(db *gorm.DB, chainID string, r RealmUsageRange, pkgPath string) ([]RealmUsagePoint, error) {
 	if err := r.check(); err != nil {
 		return nil, err
@@ -291,7 +292,7 @@ func ListRealmUsageSeries(db *gorm.DB, chainID string, r RealmUsageRange, pkgPat
 		  ` + capBigint("m.gas_used") + ` AS gas_used, ` + capBigint("m.gas_estimated") + ` AS gas_estimated,
 		  ` + capBigint("m.fees_ugnot") + ` AS fees_ugnot, ` + capBigint("s.bytes_delta") + ` AS storage_bytes_delta
 		FROM (
-		  SELECT date_trunc('hour', block_time) AS bucket,
+		  SELECT date_trunc('hour', block_time AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket,
 		    COUNT(*) FILTER (WHERE msg_type IN (@call, @run))                 AS calls,
 		    COUNT(*) FILTER (WHERE msg_type IN (@call, @run) AND NOT success) AS calls_failed,
 		    SUM(gas_used_share)                                               AS gas_used,
@@ -302,7 +303,7 @@ func ListRealmUsageSeries(db *gorm.DB, chainID string, r RealmUsageRange, pkgPat
 		  GROUP BY 1
 		) m
 		FULL OUTER JOIN (
-		  SELECT date_trunc('hour', block_time) AS bucket, SUM(bytes_delta) AS bytes_delta
+		  SELECT date_trunc('hour', block_time AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket, SUM(bytes_delta) AS bytes_delta
 		  FROM realm_storage_events
 		  WHERE chain_id = @chain AND block_time >= @from AND block_time < @to AND pkg_path = @path
 		  GROUP BY 1
@@ -485,4 +486,16 @@ func ListRealmPackages(db *gorm.DB, chainID string, sinceHeight int64, limit int
 		return nil, fmt.Errorf("ListRealmPackages(%s): %w", chainID, err)
 	}
 	return out, nil
+}
+
+// CountRealmUsagePending counts the heights with block_time in [from, to)
+// still pending (block_results not fetched yet).
+func CountRealmUsagePending(db *gorm.DB, chainID string, from, to time.Time) (int64, error) {
+	var n int64
+	if err := db.Model(&RealmUsageBlock{}).
+		Where("chain_id = ? AND status = ? AND block_time >= ? AND block_time < ?", chainID, RealmUsageBlockPending, from.UTC(), to.UTC()).
+		Count(&n).Error; err != nil {
+		return 0, fmt.Errorf("CountRealmUsagePending(%s): %w", chainID, err)
+	}
+	return n, nil
 }
