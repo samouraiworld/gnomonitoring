@@ -45,13 +45,15 @@ export function coverageNotes(
       text: `Partial days, with blocks never counted: ${c.partial_days.join(', ')} (UTC).`,
     })
   }
-  if (c.unrolled_days && c.unrolled_days.length > 0) {
+  // The rollup only feeds daily answers: a 24h answer reads the raw rows.
+  const daily = window?.source !== 'raw'
+  if (daily && c.unrolled_days && c.unrolled_days.length > 0) {
     notes.push({
       level: 'info',
       text: `Not rolled up yet, so no daily figures so far: ${c.unrolled_days.join(', ')} (UTC).`,
     })
   }
-  if (c.daily_as_of) {
+  if (daily && c.daily_as_of) {
     notes.push({
       level: 'info',
       text: `Daily figures of the latest days are as of ${formatUtc(c.daily_as_of)}: blocks stored since then are not in them yet (hourly rollup).`,

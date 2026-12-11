@@ -10,6 +10,7 @@ import HeaderTip from '../components/HeaderTip'
 import type { ChainInfo } from '../types/api'
 import {
   REALM_PERIODS,
+  REALM_SORTS,
   type RealmPeriod,
   type RealmSort,
   type RealmTotals,
@@ -90,6 +91,8 @@ export default function RealmUsage() {
   const periodParam = params.get('period') as RealmPeriod | null
   const period: RealmPeriod = periodParam && REALM_PERIODS.includes(periodParam) ? periodParam : '7d'
   const realm = params.get('realm')
+  const sortParam = params.get('sort') as RealmSort | null
+  const sort: RealmSort = sortParam && REALM_SORTS.includes(sortParam) ? sortParam : 'calls'
 
   const update = useCallback(
     (changes: Record<string, string | null>) => {
@@ -160,7 +163,14 @@ export default function RealmUsage() {
       ) : realm ? (
         <RealmDetail key={`${chain}|${realm}`} chain={chain} period={period} realm={realm} />
       ) : (
-        <Overview key={chain} chain={chain} period={period} onOpen={path => update({ realm: path })} />
+        <Overview
+          key={chain}
+          chain={chain}
+          period={period}
+          sort={sort}
+          onSort={key => update({ sort: key })}
+          onOpen={path => update({ realm: path })}
+        />
       )}
     </>
   )
@@ -177,8 +187,19 @@ const SORT_COLUMNS: { key: RealmSort; label: string; tip: string; align?: 'right
   { key: 'storage', label: 'Storage', tip: 'Storage growth in bytes (negative when freed).', align: 'right' },
 ]
 
-function Overview({ chain, period, onOpen }: { chain: string; period: RealmPeriod; onOpen: (path: string) => void }) {
-  const [sort, setSort] = useState<RealmSort>('calls')
+function Overview({
+  chain,
+  period,
+  sort,
+  onSort,
+  onOpen,
+}: {
+  chain: string
+  period: RealmPeriod
+  sort: RealmSort
+  onSort: (key: RealmSort) => void
+  onOpen: (path: string) => void
+}) {
   const [summary, setSummary] = useState<RealmSummaryResponse | null>(null)
   const [top, setTop] = useState<RealmTopResponse | null>(null)
   const [packages, setPackages] = useState<RealmPackagesResponse | null>(null)
@@ -248,6 +269,7 @@ function Overview({ chain, period, onOpen }: { chain: string; period: RealmPerio
               sub={
                 <>
                   {tx.txs_failed.toLocaleString()} failed ({formatRate(tx.tx_failure_rate)})
+                  {summary.source === 'daily' && <div>live count, may run ahead of the rollup figures</div>}
                   {tx.retention_limited && <div>⚠ since {formatUtc(tx.since)} only (raw retention)</div>}
                 </>
               }
@@ -283,7 +305,7 @@ function Overview({ chain, period, onOpen }: { chain: string; period: RealmPerio
                         <th
                           key={c.key}
                           style={{ cursor: 'pointer' }}
-                          onClick={() => setSort(c.key)}
+                          onClick={() => onSort(c.key)}
                           aria-sort={sort === c.key ? 'descending' : undefined}
                         >
                           <HeaderTip tip={c.tip} align={c.align}>
@@ -369,7 +391,7 @@ function Overview({ chain, period, onOpen }: { chain: string; period: RealmPerio
 /* ─── Realm page: trends, functions, errors, callers (admin) ────────── */
 
 function bucketLabel(iso: string, bucket: 'hour' | 'day'): string {
-  return bucket === 'hour' ? `${iso.slice(11, 16)}` : iso.slice(5, 10)
+  return bucket === 'hour' ? `${iso.slice(5, 10)} ${iso.slice(11, 16)}` : iso.slice(5, 10)
 }
 
 function RealmDetail({ chain, period, realm }: { chain: string; period: RealmPeriod; realm: string }) {
