@@ -42,8 +42,9 @@ them.
 
 All the figures of one answer come from one database snapshot.
 
-Public requests share a small pool of slots (4 at a time); a request that
-gets no slot within 10 seconds, or a database error, is a `503`. Answers carry `Cache-Control: no-store`.
+Public requests share a small pool of slots (4 at a time). Each request has
+10 seconds in all, waiting for a slot and querying included; past that, or on
+a database error, it gets a `503`. Answers carry `Cache-Control: no-store`.
 
 ## Common answer fields
 
@@ -80,7 +81,8 @@ Every period-based answer starts with:
   hourly rollup yet: no daily figures for them so far.
 - `coverage.daily_as_of`: the oldest last rollup of the window days still
   changing (a day is rolled up again every hour until 2 hours after its end).
-  Their daily figures miss the blocks stored since that time. `null` when no
+  Their daily figures miss the blocks stored since about that time (the
+  timestamp is taken when the rollup ends, seconds after it read the rows). `null` when no
   day is still changing, or when one has never been rolled up (it is then in
   `unrolled_days`).
 - `coverage.pending_heights`: heights of the window not fetched yet: exact for
