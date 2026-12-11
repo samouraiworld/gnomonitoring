@@ -231,6 +231,10 @@ func adminRouter(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	case path == "/govdao/proposals" && r.Method == http.MethodGet:
 		handleGetGovDAOProposals(w, r, db)
 
+	// 2.11 — Realm usage: caller addresses are admin-only (decision D3)
+	case path == "/realms/callers" && r.Method == http.MethodGet:
+		handleGetRealmCallers(w, r, db)
+
 	default:
 		http.Error(w, "not found", http.StatusNotFound)
 	}

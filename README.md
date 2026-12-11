@@ -733,6 +733,21 @@ The penalty itself is driven by `incident_rate_per_week`, not the raw `incident_
 - `current_week` / `current_month` / `current_year` are calendar windows (Monday–Monday, 1st–1st, Jan 1–Jan 1), not rolling ones. `sign_rate` is cumulative from the period's start to now, so consistent good behavior *dilutes* a past bad stretch as more blocks accumulate — and the same is now true of the incident penalty: `incident_count` itself never decreases within the period, but `incident_rate_per_week` does, since its denominator (elapsed days) keeps growing even with no new incidents. `critical_count`/`warning_count` penalties don't benefit from this dilution — they're flat counts, only reset at the next calendar boundary.
 - `current_year` is the slowest to recover: an incident in January still weighs on the number for the rest of the year, until the next January 1 reset. Use `last_24h`/`current_week` to judge recent behavior and `current_year` for long-term track record — they're deliberately different signals, not the same number at different resolutions.
 
+##### Realm usage
+
+Calls, gas, fees, storage growth and failures per realm, for chains with realm
+usage turned on. Public and rate-limited, counts only; caller addresses are
+admin-only. See the [realm usage API](docs/api-realm-usage.md) for parameters,
+periods, retention and answers.
+
+```text
+GET /api/realms/top?chain=<chainID>&period=24h|7d|30d&sort=calls|gas|fees|callers|storage|failures&limit=20
+GET /api/realms/realm?chain=<chainID>&path=<pkg_path>&period=7d
+GET /api/realms/packages?chain=<chainID>&since=<height>
+GET /api/realms/summary?chain=<chainID>&period=7d
+GET /admin/realms/callers?chain=<chainID>&path=<pkg_path>&period=7d   (admin)
+```
+
 ---
 
 #### 👤 User Management (protected)

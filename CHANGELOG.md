@@ -187,6 +187,22 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Realm usage read API** — four public, rate-limited routes over the realm
+  usage tables, counts only: `GET /api/realms/top` (realms ranked by calls,
+  gas, fees, distinct callers, storage growth or failures), `GET
+  /api/realms/realm` (one realm: totals, hourly or daily series, top
+  functions, top error kinds), `GET /api/realms/packages` (packages
+  submitted, enabled or rejected since a height) and `GET
+  /api/realms/summary` (chain totals, active realms, transactions). One
+  admin route, `GET /admin/realms/callers`, lists caller addresses: they
+  never appear in a public answer, and neither do package creators. Periods
+  are `24h` (rolling, raw rows), `7d` and `30d` (whole UTC days, daily
+  rows); a period longer than the retention of the tables it needs is
+  refused, and the error kinds and transaction counts, kept only in the raw
+  rows, say when they cover less than the period. Every answer reports its
+  coverage (since when counting runs, partial days) and the part of the gas
+  that is an even split of multi-message transactions. No schema change.
+  Contract in `docs/api-realm-usage.md`.
 - **Realm usage collection, off by default** — the block path now feeds
   realm usage for a chain whose admin config key
   `realm_usage_enabled.<chain_id>` is `true` (set through `PUT

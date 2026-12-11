@@ -1653,6 +1653,9 @@ func StartWebhookAPI(db *gorm.DB) {
 		}
 	})
 
+	// Realm usage, counts only: /api/realms/top, /realm, /packages, /summary.
+	registerRealmUsageRoutes(public, db)
+
 	// /api/chain/<chainID>/health
 	public("/api/chain/", func(w http.ResponseWriter, r *http.Request) {
 		// Expected path: /api/chain/<chainID>/health
