@@ -44,5 +44,6 @@ panel/.env
 
 # Build artifacts (local binary, coverage profile, local log).
 backend/backend
+block_exporter/block_exporter
 backend/coverage.out
 backend/gno.log
