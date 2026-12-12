@@ -187,6 +187,21 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Realm usage tx-indexer fallback** — when `block_results` fails for a
+  height (after the RPC pool's retries), realm usage now reads that height's
+  transactions from the chain's tx-indexer (`graphqls` endpoints, tried in
+  order): one `getTransactions` query filtered on `block_height`, at most 5
+  per second per chain, 10 seconds and 32 MiB per answer. The answer is used
+  only when it holds exactly the block's transactions, same order and
+  hashes; an indexer behind the chain, down, or missing leaves the height
+  `pending`, and the hourly repair retries it through both sources. Gas,
+  success, error kind and storage events map to the same rows as the node
+  path (tested on saved gnoland-1 blocks). No new node RPC call; a chain
+  without a GraphQL endpoint behaves as before. Migration: new column
+  `source` (`node` or `indexer`) on `realm_msgs` and `realm_storage_events`,
+  `NOT NULL DEFAULT 'node'`, so existing rows read `node`; Postgres adds it
+  without rewriting the tables. Not exposed by the API.
+
 - **Realm usage on/off switch in the panel** — the `Realm Usage` page shows
   whether realm usage is collected for the selected chain and turns it on
   or off by writing `realm_usage_enabled.<chain_id>` through

@@ -1,0 +1,19 @@
+{
+ "data": {
+  "getTransactions": [
+   {
+    "index": 0,
+    "hash": "XWrNvTVvwe54yPv9JJcBXyBAUC0naQ6DRDalch0IRAA=",
+    "success": false,
+    "block_height": 2182457,
+    "gas_wanted": 119720185,
+    "gas_used": 108523305,
+    "response": {
+     "log": "msg:0,success:true,log:,events:[]\nmsg:1,success:false,log:&fmt.wrapError{msg:\"storage deposit processing encountered one or more errors: lockStorageDeposit failed for realm gno.land/r/gnoswap/gov/staker: unable to transfer deposit gno.land/r/gnoswap/gov/staker, vesting locked coins error\", err:(*errors.joinError)(0xc062440c00)},events:[]",
+     "error": "storage deposit processing encountered one or more errors: lockStorageDeposit failed for realm gno.land/r/gnoswap/gov/staker: unable to transfer deposit gno.land/r/gnoswap/gov/staker, vesting locked coins error",
+     "events": []
+    }
+   }
+  ]
+ }
+}

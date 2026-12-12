@@ -1042,7 +1042,11 @@ func StartValidatorMonitoring(ctx context.Context, db *gorm.DB, chainID string, 
 	}
 
 	WatchNewValidators(ctx, db, chainID, client, chainCfg, t.NewValidatorScan())
-	StartRealmUsage(ctx, db, chainID, client)
+	var graphqlEndpoints []string
+	if chainCfg != nil {
+		graphqlEndpoints = chainCfg.GraphqlEndpoints
+	}
+	StartRealmUsage(ctx, db, chainID, client, graphqlEndpoints)
 	CollectParticipation(ctx, db, chainID, client)
 	WatchValidatorAlerts(ctx, db, chainID, t.AlertCheckInterval())
 	WatchLatencyAlerts(ctx, db, chainID)

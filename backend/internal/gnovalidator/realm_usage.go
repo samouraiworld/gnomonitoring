@@ -37,15 +37,20 @@ import (
 //     its transactions, and hands it to the worker;
 //   - the worker makes the one block_results call of the height (the block
 //     call is the one participation already made), decodes and stores it:
-//     the height becomes done;
+//     the height becomes done. When block_results fails, the worker asks
+//     the chain's tx-indexer (GraphQL) for the transactions of that height
+//     instead (spec decision D1); the rows record which source they came
+//     from;
 //   - the repair retries, every gap reconciliation interval, the heights
 //     still pending in the raw window, from their kept transactions: one
 //     block_results call each.
 //
 // block_results calls are rate-limited per chain, whatever the backfill
-// workers do. A block without transactions costs nothing, and the number of
-// realms, functions or callers never adds a call. A height whose call fails
-// stays pending; a block realm usage could not record makes its day partial.
+// workers do, and so are tx-indexer queries. A block without transactions
+// costs nothing, and the number of realms, functions or callers never adds a
+// call. A height for which both sources fail (or the chain has no GraphQL
+// endpoint) stays pending; a block realm usage could not record makes its
+// day partial.
 const (
 	// realmUsageCallsPerSecond caps block_results calls per chain.
 	realmUsageCallsPerSecond = 5
@@ -102,6 +107,9 @@ type realmUsageRunner struct {
 	db      *gorm.DB
 	client  chainquery.Client
 	limiter *rate.Limiter
+	// indexer asks the chain's tx-indexer when block_results fails; nil
+	// when the chain has no GraphQL endpoint.
+	indexer *realmUsageIndexer
 	intake  chan realmUsageEvent
 	queue   chan int64
 	now     func() time.Time
@@ -144,12 +152,13 @@ func getRealmUsageRunner(chainID string) *realmUsageRunner {
 	return realmUsageRunners[chainID]
 }
 
-func newRealmUsageRunner(db *gorm.DB, chainID string, client chainquery.Client) *realmUsageRunner {
+func newRealmUsageRunner(db *gorm.DB, chainID string, client chainquery.Client, graphqlEndpoints []string) *realmUsageRunner {
 	return &realmUsageRunner{
 		ctx:       context.Background(),
 		chainID:   chainID,
 		db:        db,
 		client:    client,
+		indexer:   newRealmUsageIndexer(graphqlEndpoints),
 		limiter:   rate.NewLimiter(rate.Limit(realmUsageCallsPerSecond), 1),
 		intake:    make(chan realmUsageEvent, realmUsageIntakeSize),
 		queue:     make(chan int64, realmUsageQueueSize),
@@ -181,10 +190,12 @@ func (r *realmUsageRunner) loadState() {
 
 // StartRealmUsage registers the realm usage runner of chainID and starts its
 // goroutines until ctx ends. It runs before the participation loop, so no
-// block of that loop is missed. With the flag off the runner makes no RPC
-// call and no database write.
-func StartRealmUsage(ctx context.Context, db *gorm.DB, chainID string, client chainquery.Client) {
-	r := newRealmUsageRunner(db.WithContext(ctx), chainID, client)
+// block of that loop is missed. graphqlEndpoints are the chain's tx-indexer
+// endpoints, asked in order when block_results fails; none keeps a failed
+// height pending. With the flag off the runner makes no RPC call, no
+// tx-indexer query and no database write.
+func StartRealmUsage(ctx context.Context, db *gorm.DB, chainID string, client chainquery.Client, graphqlEndpoints []string) {
+	r := newRealmUsageRunner(db.WithContext(ctx), chainID, client, graphqlEndpoints)
 	r.ctx = ctx
 	r.loadState()
 	realmUsageRunnersMu.Lock()
@@ -532,8 +543,9 @@ var errRealmUsageInactive = errors.New("realm usage is off")
 
 // process fetches block_results for a pending height, decodes it with the
 // height's kept transactions and stores its rows: the height becomes done.
-// On any failure it stays pending. Nothing is called or written once realm
-// usage is off or ctx has ended.
+// When block_results fails, it asks the tx-indexer for the same height
+// instead. When both fail it stays pending. Nothing is called or written
+// once realm usage is off or ctx has ended.
 func (r *realmUsageRunner) process(ctx context.Context, h int64) error {
 	if !r.active() {
 		return errRealmUsageInactive
@@ -568,21 +580,35 @@ func (r *realmUsageRunner) process(ctx context.Context, h int64) error {
 	if !r.active() {
 		return errRealmUsageInactive
 	}
+	source := database.RealmUsageSourceNode
 	results, err := r.client.BlockResultsRaw(ctx, h)
+	var b *realmusage.Block
 	if err != nil {
-		return err
-	}
-	if err := checkBlockResultsHeight(results, h); err != nil {
-		return err
-	}
-	b, err := realmusage.DecodeBlock(h, txs, results)
-	if err != nil {
-		return err
+		// Only a failed call falls back: an answer that does not match the
+		// block (below) stays pending, so a node or decoder problem is
+		// seen rather than hidden behind the indexer.
+		if ctx.Err() != nil || r.indexer == nil {
+			return err
+		}
+		var idxErr error
+		if b, idxErr = r.indexer.block(ctx, h, txs, r.active); idxErr != nil {
+			// Joined, so the repair still sees a node outage.
+			return errors.Join(err, fmt.Errorf("tx-indexer: %w", idxErr))
+		}
+		source = database.RealmUsageSourceIndexer
+		log.Printf("[realmusage][%s] height %d read from the tx-indexer: block_results failed: %v", r.chainID, h, err)
+	} else {
+		if err := checkBlockResultsHeight(results, h); err != nil {
+			return err
+		}
+		if b, err = realmusage.DecodeBlock(h, txs, results); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return r.write(func() error { return realmusagestore.Store(r.db, r.chainID, blockTime, b) })
+	return r.write(func() error { return realmusagestore.Store(r.db, r.chainID, blockTime, b, source) })
 }
 
 // checkBlockResultsHeight requires the height of a raw /block_results

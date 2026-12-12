@@ -169,6 +169,75 @@ func TestRealmUsageMigration_PreviousSchema(t *testing.T) {
 	require.Equal(t, full, schemaSnapshot(t, db))
 }
 
+// realmColumns describes every column of the raw realm usage tables.
+func realmColumns(t *testing.T, db *gorm.DB) []string {
+	t.Helper()
+	var out []string
+	require.NoError(t, db.Raw(`
+		SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || COALESCE(column_default, '')
+		FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name IN ('realm_msgs', 'realm_storage_events')
+		ORDER BY 1`).Scan(&out).Error)
+	return out
+}
+
+// rawRowsWithoutSource returns the raw rows of a chain as JSON without
+// their source column.
+func rawRowsWithoutSource(t *testing.T, db *gorm.DB, chainID string) []string {
+	t.Helper()
+	var out []string
+	require.NoError(t, db.Raw(`
+		SELECT (to_jsonb(r) - 'source')::text FROM realm_msgs r WHERE chain_id = ?
+		UNION ALL
+		SELECT (to_jsonb(e) - 'source')::text FROM realm_storage_events e WHERE chain_id = ?
+		ORDER BY 1`, chainID, chainID).Scan(&out).Error)
+	return out
+}
+
+// TestRealmUsageMigration_SourceColumn: a database with realm usage rows
+// from before the source column gets the column at start; its rows read
+// "node" and are otherwise unchanged; a later start changes nothing.
+func TestRealmUsageMigration_SourceColumn(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	rec := database.RealmUsageRecords{
+		Msgs:    []database.RealmMsg{callRow(0, 0, "gno.land/r/a", "F", "g1a", true, 10, 1), callRow(1, 0, "gno.land/r/b", "G", "g1b", false, 20, 2)},
+		Storage: []database.RealmStorageEvent{{TxIndex: 0, PkgPath: "gno.land/r/a", BytesDelta: 100, DepositDeltaUgnot: 10000}},
+	}
+	require.NoError(t, database.StoreRealmUsageBlock(db, "gnoland-1", 7, at, rec))
+	newColumns := realmColumns(t, db)
+
+	// The schema of the release before: no source column.
+	for _, table := range []string{"realm_msgs", "realm_storage_events"} {
+		require.NoError(t, db.Exec(`ALTER TABLE `+table+` DROP COLUMN source`).Error)
+	}
+	before := rawRowsWithoutSource(t, db, "gnoland-1")
+	require.Len(t, before, 3)
+	require.NotEqual(t, newColumns, realmColumns(t, db))
+
+	var schema string
+	require.NoError(t, db.Raw(`SELECT current_schema()`).Scan(&schema).Error)
+	start := func() {
+		again, err := database.InitDB(testoutils.DSN() + " search_path=" + schema)
+		require.NoError(t, err)
+		if sqlDB, err := again.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	}
+	start()
+	require.Equal(t, newColumns, realmColumns(t, db), "same columns as a new database")
+	require.Equal(t, before, rawRowsWithoutSource(t, db, "gnoland-1"))
+	var notNode int64
+	require.NoError(t, db.Raw(`SELECT
+		(SELECT COUNT(*) FROM realm_msgs WHERE source <> 'node') +
+		(SELECT COUNT(*) FROM realm_storage_events WHERE source <> 'node')`).Scan(&notNode).Error)
+	require.Zero(t, notNode)
+
+	start()
+	require.Equal(t, newColumns, realmColumns(t, db))
+	require.Equal(t, before, rawRowsWithoutSource(t, db, "gnoland-1"))
+}
+
 // callRow is a realm_msgs row of one MsgCall; StoreRealmUsageBlock sets its
 // chain, height and time.
 func callRow(tx, msg int, realm, fn, caller string, success bool, gas, fee int64) database.RealmMsg {

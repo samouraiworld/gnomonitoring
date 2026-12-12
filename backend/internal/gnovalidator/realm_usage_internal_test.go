@@ -92,6 +92,9 @@ type realmUsageFixture struct {
 	// the calls for one height fail.
 	resultsErr   error
 	resultsErrAt map[int64]error
+	// results holds saved block_results answers; other heights get
+	// blockResultsJSON.
+	results map[int64][]byte
 }
 
 func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
@@ -110,6 +113,7 @@ func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
 		txs:     map[int64][]bfttypes.Tx{},
 
 		resultsErrAt: map[int64]error{},
+		results:      map[int64][]byte{},
 	}
 	f.fake = &fakeRPCClient{
 		blockFunc: func(height int64) (*ctypes.ResultBlock, error) {
@@ -128,6 +132,9 @@ func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
 			if err := f.resultsErrAt[height]; err != nil {
 				return nil, err
 			}
+			if res, ok := f.results[height]; ok {
+				return res, nil
+			}
 			return blockResultsJSON(height, len(f.txs[height])), nil
 		},
 	}
@@ -141,7 +148,7 @@ func newRealmUsageFixture(t *testing.T, chainID string) *realmUsageFixture {
 // started: drain and repair run their work in the test goroutine.
 func (f *realmUsageFixture) startRunner() {
 	f.t.Helper()
-	r := newRealmUsageRunner(f.db, f.chainID, f.client)
+	r := newRealmUsageRunner(f.db, f.chainID, f.client, nil)
 	r.limiter = rate.NewLimiter(rate.Inf, 1)
 	r.loadState()
 	realmUsageRunnersMu.Lock()
@@ -560,7 +567,7 @@ func TestRealmUsageRunnerEndToEnd(t *testing.T) {
 	setRealmUsageFlag(t, f.chainID, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	StartRealmUsage(ctx, f.db, f.chainID, f.client)
+	StartRealmUsage(ctx, f.db, f.chainID, f.client, nil)
 	getRealmUsageRunner(f.chainID).limiter = rate.NewLimiter(rate.Inf, 1)
 	f.setTxs(2, callTxs(t, 2, 2))
 	f.sync(1, 2)

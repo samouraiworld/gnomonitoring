@@ -1,0 +1,35 @@
+{
+ "data": {
+  "getTransactions": [
+   {
+    "index": 0,
+    "hash": "gyLgU1NvcABUY8UKHJwKoaiHeddHph8ZGjeONXtsVN8=",
+    "success": true,
+    "block_height": 2182754,
+    "gas_wanted": 13032188,
+    "gas_used": 11848134,
+    "response": {
+     "log": "msg:0,success:true,log:,events:[]",
+     "error": "",
+     "events": [
+      {
+       "__typename": "TransferEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "StorageDepositEvent",
+       "bytes_delta": 7,
+       "fee_delta": {
+        "amount": 700,
+        "denom": "ugnot"
+       },
+       "pkg_path": "gno.land/r/gnoland/wugnot"
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

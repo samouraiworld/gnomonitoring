@@ -16,7 +16,7 @@ import (
 )
 
 // realmUsageInsertBatch caps the rows of one INSERT (Postgres allows 65535
-// bind parameters; realm_msgs has 14 columns).
+// bind parameters; realm_msgs has 15 columns).
 const realmUsageInsertBatch = 1000
 
 // realmUsagePruneBatch caps the rows of one DELETE, as PruneRawData does for
@@ -76,8 +76,11 @@ type RealmPackageChange struct {
 }
 
 // RealmUsageRecords holds the rows of one block. StoreRealmUsageBlock sets
-// their ChainID, Height and BlockTime.
+// their ChainID, Height, BlockTime and Source.
 type RealmUsageRecords struct {
+	// Source is where the rows came from: RealmUsageSourceNode (the default
+	// when empty) or RealmUsageSourceIndexer.
+	Source   string
 	Msgs     []RealmMsg
 	Storage  []RealmStorageEvent
 	Packages []RealmPackageChange
@@ -182,10 +185,17 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 	if chainID == "" || height <= 0 || !validRealmBlockTime(blockTime) {
 		return fmt.Errorf("StoreRealmUsageBlock: invalid chain %q, height %d or block time %s", chainID, height, blockTime)
 	}
+	source := rec.Source
+	if source == "" {
+		source = RealmUsageSourceNode
+	}
+	if source != RealmUsageSourceNode && source != RealmUsageSourceIndexer {
+		return fmt.Errorf("StoreRealmUsageBlock: invalid source %q", rec.Source)
+	}
 	blockTime = blockTime.UTC()
 	msgs := make([]RealmMsg, len(rec.Msgs))
 	for i, m := range rec.Msgs {
-		m.ChainID, m.Height, m.BlockTime = chainID, height, blockTime
+		m.ChainID, m.Height, m.BlockTime, m.Source = chainID, height, blockTime, source
 		m.MsgType = cleanRealmText(m.MsgType, maxRealmKindBytes)
 		m.PkgPath = cleanRealmText(m.PkgPath, maxRealmPkgPathBytes)
 		m.Func = cleanRealmText(m.Func, maxRealmFuncBytes)
@@ -197,7 +207,7 @@ func StoreRealmUsageBlock(db *gorm.DB, chainID string, height int64, blockTime t
 	}
 	storage := make([]RealmStorageEvent, len(rec.Storage))
 	for i, e := range rec.Storage {
-		e.ChainID, e.Height, e.BlockTime = chainID, height, blockTime
+		e.ChainID, e.Height, e.BlockTime, e.Source = chainID, height, blockTime, source
 		e.PkgPath = cleanRealmText(e.PkgPath, maxRealmPkgPathBytes)
 		e.BytesDelta = clampRealmAmount(e.BytesDelta, true)
 		e.DepositDeltaUgnot = clampRealmAmount(e.DepositDeltaUgnot, true)

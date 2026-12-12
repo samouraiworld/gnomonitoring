@@ -35,7 +35,13 @@ func DecodeBlock(height int64, txs []bfttypes.Tx, blockResults []byte) (*Block, 
 	if len(results) != len(txs) {
 		return nil, fmt.Errorf("block_results: %d tx results for %d txs at height %d", len(results), len(txs), height)
 	}
+	return decodeResults(height, txs, results), nil
+}
 
+// decodeResults builds the records of a block from its transactions and one
+// result per transaction, in the same order. Both sources (block_results and
+// the tx-indexer) go through it, so they give the same records.
+func decodeResults(height int64, txs []bfttypes.Tx, results []deliverTx) *Block {
 	out := &Block{Height: height, Txs: make([]Tx, 0, len(txs))}
 	for i := range txs {
 		tx := decodeTx(i, txs[i], results[i])
@@ -52,7 +58,7 @@ func DecodeBlock(height int64, txs []bfttypes.Tx, blockResults []byte) (*Block, 
 		out.MalformedEvents += tx.MalformedEvents
 	}
 	out.Realms = aggregate(out.Txs)
-	return out, nil
+	return out
 }
 
 // decodeTx builds the record of one transaction. It never panics: a panic in

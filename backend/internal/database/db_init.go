@@ -494,6 +494,9 @@ func InitDB(dsn string) (*gorm.DB, error) {
 	}
 
 	// Realm usage tables: new tables only, no change to the tables above.
+	if err := ApplyRealmUsageSourceMigration(db); err != nil {
+		return nil, fmt.Errorf("ApplyRealmUsageSourceMigration: %w", err)
+	}
 	if err := db.AutoMigrate(realmUsageModels()...); err != nil {
 		return nil, fmt.Errorf("AutoMigrate realm usage: %w", err)
 	}
