@@ -2,7 +2,10 @@
 
 Read-only endpoints over the realm usage tables. Realm usage is collected only
 for a chain whose admin config key `realm_usage_enabled.<chain_id>` is `true`,
-and only from the height it was turned on (no history import).
+and only from the height it was turned on (no history import). An admin sets
+the flag from the panel (`Realm Usage` page, "Collection" switch of the
+selected chain) or with `PUT /admin/config/thresholds`. Turning it off keeps
+the stored data; turning it on again later leaves a gap.
 
 | Route | Access |
 | --- | --- |
