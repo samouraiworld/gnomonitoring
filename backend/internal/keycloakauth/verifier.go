@@ -18,6 +18,7 @@ package keycloakauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -105,7 +106,7 @@ type Verifier struct {
 	provider *oidc.Provider
 	verifier *oidc.IDTokenVerifier
 	// allowedClients restricts which realm clients' tokens this backend
-	// accepts. Empty means "any client in the realm".
+	// accepts. Never empty: New refuses an empty list.
 	allowedClients []string
 }
 
@@ -116,12 +117,17 @@ type Verifier struct {
 // gno-world realm is shared with memba and gnolove, so without this every
 // present and future client in the realm could authenticate here — the
 // client-scoped admin role limits what such a token can *do*, but an audience
-// boundary is what stops it being presented at all. Pass nil/empty only to
-// deliberately accept every client in the realm.
+// boundary is what stops it being presented at all. An empty list (or one
+// holding only blank entries) is an error: accepting every client of a shared
+// realm is never a safe default.
 func New(ctx context.Context, issuerURL string, allowedClients []string) (*Verifier, error) {
 	issuerURL = strings.TrimSpace(issuerURL)
 	if issuerURL == "" {
 		return nil, fmt.Errorf("keycloakauth: keycloak_issuer is empty")
+	}
+	allowedClients, err := normalizeAllowedClients(allowedClients)
+	if err != nil {
+		return nil, err
 	}
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -141,7 +147,8 @@ func New(ctx context.Context, issuerURL string, allowedClients []string) (*Verif
 // signal; "aud" is consulted only for a token that carries no azp at all.
 func (v *Verifier) checkAllowedClient(c *Claims) error {
 	if len(v.allowedClients) == 0 {
-		return nil
+		// Unreachable through New; fail closed if a zero Verifier is ever used.
+		return fmt.Errorf("keycloakauth: no allowed clients configured")
 	}
 	if c.AuthorizedParty != "" {
 		if slices.Contains(v.allowedClients, c.AuthorizedParty) {
@@ -155,6 +162,26 @@ func (v *Verifier) checkAllowedClient(c *Claims) error {
 		}
 	}
 	return fmt.Errorf("keycloakauth: token has no azp and no allowed audience")
+}
+
+// ErrNoAllowedClients is returned by New and Discover when keycloak_allowed_clients
+// is empty.
+var ErrNoAllowedClients = errors.New("keycloakauth: keycloak_allowed_clients is empty; " +
+	"list the realm clients whose tokens are accepted, e.g. [\"gnomonitoring-panel\"]")
+
+// normalizeAllowedClients trims the entries, drops blank ones and refuses an
+// empty result.
+func normalizeAllowedClients(clients []string) ([]string, error) {
+	out := make([]string, 0, len(clients))
+	for _, c := range clients {
+		if c = strings.TrimSpace(c); c != "" {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoAllowedClients
+	}
+	return out, nil
 }
 
 // VerifyToken validates a raw bearer token's signature, issuer and expiry and

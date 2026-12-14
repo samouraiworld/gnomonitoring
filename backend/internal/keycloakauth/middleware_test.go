@@ -2,6 +2,7 @@ package keycloakauth_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -25,6 +26,24 @@ func newVerifier(t *testing.T, realm *kctest.Realm, allowedClients ...string) *k
 func TestNew_RejectsEmptyIssuer(t *testing.T) {
 	if _, err := keycloakauth.New(context.Background(), "  ", nil); err == nil {
 		t.Fatal("New(\"\") returned no error, want one: an empty keycloak_issuer must fail loudly at startup")
+	}
+}
+
+// An empty allowlist used to accept every client of the shared realm. It is
+// now a configuration error, whatever its spelling.
+func TestNew_RejectsEmptyAllowedClients(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	for name, clients := range map[string][]string{
+		"nil":           nil,
+		"empty":         {},
+		"blank entries": {"", "  "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := keycloakauth.New(context.Background(), realm.Issuer, clients)
+			if !errors.Is(err, keycloakauth.ErrNoAllowedClients) {
+				t.Fatalf("New() error = %v, want ErrNoAllowedClients", err)
+			}
+		})
 	}
 }
 
@@ -158,13 +177,13 @@ func TestVerifyToken_EnforcesClientAllowlist(t *testing.T) {
 		}
 	})
 
-	t.Run("empty allowlist accepts any client in the realm", func(t *testing.T) {
-		open, err := keycloakauth.New(context.Background(), realm.Issuer, nil)
-		if err != nil {
-			t.Fatalf("keycloakauth.New: %v", err)
-		}
-		if _, err := open.VerifyToken(context.Background(), realm.Token(t, "kc-sub-1", map[string]any{"azp": "anything"})); err != nil {
-			t.Errorf("VerifyToken() = %v, want nil for an explicitly empty allowlist", err)
+	t.Run("admin token issued to memba-web is rejected", func(t *testing.T) {
+		raw := realm.Token(t, "kc-sub-1", map[string]any{
+			"azp":             "memba-web",
+			"resource_access": kctest.AdminResourceAccess(),
+		})
+		if _, err := v.VerifyToken(context.Background(), raw); err == nil {
+			t.Error("VerifyToken() accepted a panel admin token issued to memba-web, want it rejected")
 		}
 	})
 

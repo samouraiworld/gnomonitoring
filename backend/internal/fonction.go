@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -113,7 +114,8 @@ type config struct {
 	AuthProvider string `yaml:"auth_provider"`
 	// KeycloakIssuer is the realm's OIDC issuer URL, e.g.
 	// "https://auth.samourai.app/realms/gno-world". Required when
-	// AuthProvider is "keycloak".
+	// AuthProvider is "keycloak". /admin/* accepts Keycloak tokens only, in
+	// every mode, so without it /admin/* answers 503. Refused with DevMode.
 	KeycloakIssuer string `yaml:"keycloak_issuer"`
 	// KeycloakClerkFallback keeps the general (non-/admin) routes accepting
 	// Clerk tokens in addition to Keycloak ones while AuthProvider is
@@ -123,10 +125,9 @@ type config struct {
 	// Keycloak breaks them with 401s. Defaults to true.
 	KeycloakClerkFallback *bool `yaml:"keycloak_clerk_fallback"`
 	// KeycloakAllowedClients names the realm clients whose tokens this backend
-	// accepts. gno-world is shared with memba and gnolove; without this any
-	// client in the realm could authenticate here. Add "memba-web" /
-	// "gnolove-web" as those apps cut over. An empty list accepts every client
-	// in the realm — deliberate opt-out only.
+	// accepts (checked against the token's azp). The realm is shared with other
+	// apps; without this any client in the realm could authenticate here.
+	// Absent: ["gnomonitoring-panel"]. An explicitly empty list stops startup.
 	KeycloakAllowedClients []string                `yaml:"keycloak_allowed_clients"`
 	DevMode                bool                    `yaml:"dev_mode"`
 	TokenTelegramValidator string                  `yaml:"token_telegram_validator"`
@@ -163,6 +164,70 @@ var Config config
 // still accept Clerk tokens while running in Keycloak mode.
 func (c *config) ClerkFallbackEnabled() bool {
 	return c.KeycloakClerkFallback == nil || *c.KeycloakClerkFallback
+}
+
+// defaultKeycloakAllowedClients is used when keycloak_allowed_clients is absent.
+// Literal rather than keycloakauth.PanelClientID: this package is the config
+// root and must not depend on a consumer of its config.
+var defaultKeycloakAllowedClients = []string{"gnomonitoring-panel"}
+
+// validateAuthConfig checks the authentication keys of c and fills their
+// defaults. It returns an error for any setting that must stop startup.
+func validateAuthConfig(c *config) error {
+	// Default auth_provider to "clerk" so config files predating this key
+	// keep working unchanged until the cutover is deliberately flipped.
+	if c.AuthProvider == "" {
+		c.AuthProvider = AuthProviderClerk
+	}
+	switch c.AuthProvider {
+	case AuthProviderClerk, AuthProviderKeycloak:
+	default:
+		return fmt.Errorf("auth_provider must be %q or %q, got %q",
+			AuthProviderClerk, AuthProviderKeycloak, c.AuthProvider)
+	}
+	c.KeycloakIssuer = strings.TrimSpace(c.KeycloakIssuer)
+
+	// dev_mode opens every authenticated route and lets X-Debug-UserID act as
+	// any user. It may only run where no real authentication is configured,
+	// so a production config that also turns it on fails here instead of
+	// serving its admin routes to anyone.
+	if c.DevMode && c.KeycloakIssuer != "" {
+		return fmt.Errorf("dev_mode must not be enabled when keycloak_issuer is set: " +
+			"dev_mode disables authentication; remove one of the two")
+	}
+	if c.DevMode && c.AuthProvider == AuthProviderKeycloak {
+		return fmt.Errorf("dev_mode runs with auth_provider %q and no keycloak_issuer, got auth_provider %q",
+			AuthProviderClerk, c.AuthProvider)
+	}
+	if c.AuthProvider == AuthProviderKeycloak && c.KeycloakIssuer == "" {
+		return fmt.Errorf("keycloak_issuer is required when auth_provider is %q", AuthProviderKeycloak)
+	}
+
+	// /admin/* checks keycloak_allowed_clients in every auth_provider mode.
+	// Absent: only this backend's own panel client. Present but empty: an
+	// error, never "accept every client of the realm".
+	if c.KeycloakAllowedClients == nil {
+		c.KeycloakAllowedClients = slices.Clone(defaultKeycloakAllowedClients)
+	}
+	clients := make([]string, 0, len(c.KeycloakAllowedClients))
+	for _, id := range c.KeycloakAllowedClients {
+		if id = strings.TrimSpace(id); id != "" {
+			clients = append(clients, id)
+		}
+	}
+	if len(clients) == 0 {
+		return fmt.Errorf("keycloak_allowed_clients is empty: list the realm clients whose tokens "+
+			"are accepted, e.g. %q, or remove the key to use that default", defaultKeycloakAllowedClients)
+	}
+	c.KeycloakAllowedClients = clients
+
+	if c.KeycloakClerkFallback == nil {
+		// Default on: see the field comment — dropping it early is an outage
+		// for memba, so it must be an explicit opt-out.
+		enabled := true
+		c.KeycloakClerkFallback = &enabled
+	}
+	return nil
 }
 
 // EnabledChains holds the IDs of all chains with Enabled: true, sorted alphabetically.
@@ -248,37 +313,15 @@ func LoadConfig() {
 		log.Fatalf("Config error: no chains defined under 'chains:'")
 	}
 
-	// Default auth_provider to "clerk" so config files predating this key
-	// (every currently deployed one) keep working unchanged until the
-	// cutover is deliberately flipped.
-	if Config.AuthProvider == "" {
-		Config.AuthProvider = AuthProviderClerk
-	}
-	switch Config.AuthProvider {
-	case AuthProviderClerk, AuthProviderKeycloak:
-	default:
-		log.Fatalf("Config error: auth_provider must be %q or %q, got %q",
-			AuthProviderClerk, AuthProviderKeycloak, Config.AuthProvider)
-	}
-	if Config.AuthProvider == AuthProviderKeycloak && strings.TrimSpace(Config.KeycloakIssuer) == "" {
-		log.Fatalf("Config error: keycloak_issuer is required when auth_provider is %q", AuthProviderKeycloak)
-	}
-	if Config.AuthProvider == AuthProviderKeycloak && len(Config.KeycloakAllowedClients) == 0 {
-		// Default to this backend's own client only. memba and gnolove must be
-		// added explicitly when they cut over, so widening the audience is
-		// always a deliberate act.
-		// Literal rather than keycloakauth.PanelClientID: this package is the
-		// config root and must not depend on a consumer of its config.
-		Config.KeycloakAllowedClients = []string{"gnomonitoring-panel"}
-	}
-	if Config.KeycloakClerkFallback == nil {
-		// Default on: see the field comment — dropping it early is an outage
-		// for memba and gnolove, so it must be an explicit opt-out.
-		enabled := true
-		Config.KeycloakClerkFallback = &enabled
+	if err := validateAuthConfig(&Config); err != nil {
+		log.Fatalf("Config error: %v", err)
 	}
 	log.Printf("Auth provider: %s (keycloak clerk fallback: %v, allowed clients: %v)",
 		Config.AuthProvider, *Config.KeycloakClerkFallback, Config.KeycloakAllowedClients)
+	if Config.KeycloakIssuer == "" && !Config.DevMode {
+		log.Printf("[auth] WARNING: keycloak_issuer is empty: /admin/* answers 503 until it is set " +
+			"(admin routes accept Keycloak tokens only, in every auth_provider mode)")
+	}
 
 	// Build EnabledChains sorted alphabetically. Reset first: LoadConfig
 	// appends, so without this a second call in the same process (only tests
@@ -308,12 +351,19 @@ func LoadConfig() {
 	}
 	log.Printf("Default chain: %v", Config.DefaultChain)
 
-	// Parse comma-separated origins into a slice for dynamic CORS matching.
+	// Parse comma-separated origins into a slice for exact CORS matching. A
+	// browser's Origin header never ends with "/", so a trailing slash in the
+	// config would make that origin never match.
+	Config.AllowedOrigins = nil
 	for _, raw := range strings.Split(Config.AllowOrigin, ",") {
-		origin := strings.TrimSpace(raw)
+		origin := strings.TrimRight(strings.TrimSpace(raw), "/")
 		if origin != "" {
 			Config.AllowedOrigins = append(Config.AllowedOrigins, origin)
 		}
+	}
+	if slices.Contains(Config.AllowedOrigins, "*") && !Config.DevMode {
+		log.Printf("[cors] WARNING: allow_origin contains \"*\": every site may call this API from a browser; " +
+			"list exact origins outside dev_mode")
 	}
 
 	log.Printf("DevMode value: %v", Config.DevMode)

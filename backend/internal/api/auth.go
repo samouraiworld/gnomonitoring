@@ -23,8 +23,9 @@ type authSetup struct {
 	// /alert-contacts, /usersH). In Keycloak mode with the Clerk fallback on,
 	// this accepts either token type — see buildAuthSetup.
 	general middleware
-	// admin protects /admin/*. It is always single-provider: the panel is the
-	// only caller, and it cuts over in the same deploy as this backend.
+	// admin protects /admin/*. It accepts Keycloak tokens only, in every
+	// auth_provider mode: the panel is the only caller and it signs in with
+	// Keycloak. A Clerk token never reaches an admin handler.
 	admin middleware
 	// adminRole gates on the admin role, after admin has authenticated.
 	adminRole middleware
@@ -37,11 +38,11 @@ var clerkAPIURL = clerkauth.DefaultAPIURL
 //
 // The asymmetry between `general` and `admin` is deliberate, and is the whole
 // point of this function. /admin/* is called only by this repo's own panel,
-// which cuts over to Keycloak in the same deploy as this backend, so it can be
-// strict immediately. The general routes are also called by memba's /alerts
-// page and gnolove's leaderboard-webhooks route using tokens from *those apps'*
-// own Clerk sessions; those apps migrate on their own schedule, so until they
-// do, the general routes must accept both token types or they break with 401s.
+// which signs in with Keycloak, so it is Keycloak-only whatever auth_provider
+// says, and only for the clients in keycloak_allowed_clients. The general
+// routes are also called by memba's /alerts page with tokens from memba's own
+// Clerk session, so auth_provider picks their provider, and in Keycloak mode
+// they may keep accepting Clerk tokens too.
 func buildAuthSetup(ctx context.Context) (*authSetup, error) {
 	// Clerk is needed whenever any Clerk path can still run: in Clerk mode, and
 	// in Keycloak mode while the general-route fallback is on. Built
@@ -51,41 +52,54 @@ func buildAuthSetup(ctx context.Context) (*authSetup, error) {
 		return nil, err
 	}
 
-	if internal.Config.AuthProvider != internal.AuthProviderKeycloak {
-		clerkProtect := middleware(clerkClient.Middleware)
-		return &authSetup{
-			general:   clerkProtect,
-			admin:     clerkProtect,
-			adminRole: adminRoleMiddleware(clerkClient),
-		}, nil
-	}
-
 	// An unreachable issuer does not fail startup: monitoring and alerting
 	// must keep running. Discover retries in the background, and until it
-	// succeeds the Keycloak-protected routes answer 503.
-	verifier, err := keycloakauth.Discover(ctx, internal.Config.KeycloakIssuer,
-		internal.Config.KeycloakAllowedClients, keycloakauth.DefaultBackoff)
-	if err != nil {
-		return nil, err
+	// succeeds the Keycloak-protected routes answer 503. An empty
+	// keycloak_allowed_clients is an error here as in LoadConfig.
+	var verifier *keycloakauth.LazyVerifier
+	if internal.Config.KeycloakIssuer != "" {
+		verifier, err = keycloakauth.Discover(ctx, internal.Config.KeycloakIssuer,
+			internal.Config.KeycloakAllowedClients, keycloakauth.DefaultBackoff)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	general := middleware(verifier.Middleware)
+	admin := adminUnavailable
+	if verifier != nil {
+		admin = verifier.Middleware
+	}
+	setup := &authSetup{admin: admin, adminRole: keycloakAdminRoleMiddleware}
+
+	if internal.Config.AuthProvider != internal.AuthProviderKeycloak {
+		setup.general = clerkClient.Middleware
+		return setup, nil
+	}
+	if verifier == nil {
+		return nil, errors.New("keycloak_issuer is required when auth_provider is keycloak")
+	}
+
+	setup.general = verifier.Middleware
 	if internal.Config.ClerkFallbackEnabled() {
 		if internal.Config.ClerkSecretKey == "" {
 			log.Printf("[auth] WARNING: keycloak_clerk_fallback is on but clerk_secret_key is empty; " +
-				"memba and gnolove callers presenting Clerk tokens will get 401")
+				"memba callers presenting Clerk tokens will get 401")
 		}
-		general = dualAccept(verifier, clerkClient.Middleware)
+		setup.general = dualAccept(verifier, clerkClient.Middleware)
 		log.Printf("[auth] general routes accept Keycloak tokens, falling back to Clerk")
 	} else {
 		log.Printf("[auth] general routes accept Keycloak tokens only (Clerk fallback disabled)")
 	}
+	return setup, nil
+}
 
-	return &authSetup{
-		general:   general,
-		admin:     verifier.Middleware,
-		adminRole: keycloakAdminRoleMiddleware,
-	}, nil
+// adminUnavailable guards /admin/* when no keycloak_issuer is configured: the
+// admin routes accept Keycloak tokens only, so without an issuer nothing can
+// pass. It answers 503, as while the issuer is unreachable.
+func adminUnavailable(http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		keycloakauth.WriteUnavailable(w)
+	})
 }
 
 // tokenVerifier is the part of keycloakauth.Verifier and LazyVerifier that

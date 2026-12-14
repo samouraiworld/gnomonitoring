@@ -10,8 +10,8 @@ cp config.yaml.template config.yaml
 nano config.yaml
 ```
 
-Set `dev_mode: true` in `config.yaml` to bypass authentication entirely.
-Otherwise pick an identity provider with `auth_provider` (`clerk` or
+Set `dev_mode: true` in `config.yaml` to bypass authentication entirely
+(startup refuses it when `keycloak_issuer` is set). Otherwise pick an identity provider with `auth_provider` (`clerk` or
 `keycloak`) — see [docs/authentication.md](../docs/authentication.md).
 
 2. **Run with Docker**
@@ -342,8 +342,8 @@ gnoweb: "https://test9.testnets.gno.land"
 graphql: "indexer.test9.testnets.gno.land/graphql/query"
 auth_provider: "clerk"                    # "clerk" or "keycloak"
 clerk_secret_key: "sk_test_..."           # Clerk authentication key
-keycloak_issuer: ""                       # required when auth_provider: keycloak
-dev_mode: false                           # Set to true for local development
+keycloak_issuer: ""                       # required when auth_provider: keycloak; /admin/* needs it in both modes
+dev_mode: false                           # Set to true for local development (refused with keycloak_issuer)
 ```
 
 ### Development vs Production Mode
@@ -359,6 +359,7 @@ clerk_secret_key: ""                      # Can be empty in dev mode
 dev_mode: false                           # Disable development mode (default)
 auth_provider: "clerk"
 clerk_secret_key: "sk_live_your_key"      # Required
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"  # /admin/* is Keycloak-only in every mode
 ```
 
 **For Production (Keycloak):**

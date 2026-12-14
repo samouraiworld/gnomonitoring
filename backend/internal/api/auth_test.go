@@ -32,47 +32,6 @@ func newTestClerk(t *testing.T) (*clerktest.API, *clerkauth.Client) {
 }
 
 // ---------------------------------------------------------------------------
-// adminRoleMiddleware (Clerk)
-// ---------------------------------------------------------------------------
-
-func TestAdminRoleMiddleware(t *testing.T) {
-	api, clerkClient := newTestClerk(t)
-	api.SetUser("user_admin", `{"role":"admin"}`)
-	api.SetUser("user_member", `{"role":"member"}`)
-	api.SetUser("user_no_metadata", `{}`)
-
-	chain := clerkClient.Middleware(adminRoleMiddleware(clerkClient)(dummyOKHandler))
-
-	tests := []struct {
-		name    string
-		subject string
-		want    int
-	}{
-		{"admin", "user_admin", http.StatusOK},
-		{"other role", "user_member", http.StatusForbidden},
-		{"no role", "user_no_metadata", http.StatusForbidden},
-		{"user lookup fails", "user_unknown", http.StatusUnauthorized},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/admin/status", nil)
-			req.Header.Set("Authorization", "Bearer "+api.Token(t, tt.subject))
-			w := httptest.NewRecorder()
-			chain.ServeHTTP(w, req)
-			assert.Equal(t, tt.want, w.Code)
-		})
-	}
-}
-
-func TestAdminRoleMiddleware_RejectsMissingClaims(t *testing.T) {
-	_, clerkClient := newTestClerk(t)
-
-	w := httptest.NewRecorder()
-	adminRoleMiddleware(clerkClient)(dummyOKHandler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/status", nil))
-	assert.Equal(t, http.StatusUnauthorized, w.Code)
-}
-
-// ---------------------------------------------------------------------------
 // keycloakAdminRoleMiddleware
 // ---------------------------------------------------------------------------
 
@@ -302,18 +261,31 @@ func TestAuthUserIDFromContext_DevModeUnchanged(t *testing.T) {
 // buildAuthSetup
 // ---------------------------------------------------------------------------
 
-// Clerk mode answers as clerk-sdk-go's middleware did: 403 without a token,
-// 401 for a refused one, and the admin role read live from the user's
-// public metadata.
+// keycloakAdminToken mints a panel admin token, optionally issued to another
+// client of the realm.
+func keycloakAdminToken(t *testing.T, realm *kctest.Realm, azp string) string {
+	t.Helper()
+	return realm.Token(t, "kc-admin", map[string]any{
+		"azp":             azp,
+		"resource_access": kctest.AdminResourceAccess(),
+	})
+}
+
+// Clerk mode: the general routes answer as clerk-sdk-go's middleware did (403
+// without a token, 401 for a refused one), but /admin/* is Keycloak-only like
+// in Keycloak mode. A Clerk admin session no longer opens it.
 func TestBuildAuthSetup_ClerkMode(t *testing.T) {
 	api := clerktest.NewAPI(t)
 	api.SetUser("user_admin", `{"role":"admin"}`)
 	api.SetUser("user_member", `{}`)
+	realm := kctest.NewRealm(t)
 
 	prev, prevURL := internal.Config, clerkAPIURL
 	defer func() { internal.Config, clerkAPIURL = prev, prevURL }()
 	internal.Config.AuthProvider = internal.AuthProviderClerk
 	internal.Config.ClerkSecretKey = clerktest.SecretKey
+	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
 	internal.Config.DevMode = false
 	clerkAPIURL = api.URL
 
@@ -329,11 +301,12 @@ func TestBuildAuthSetup_ClerkMode(t *testing.T) {
 		authorization string
 		want          int
 	}{
-		{"admin token reaches /admin", adminChain, "Bearer " + api.Token(t, "user_admin"), http.StatusOK},
-		{"non-admin gets 403 on /admin", adminChain, "Bearer " + api.Token(t, "user_member"), http.StatusForbidden},
-		{"no token gets 403 on /admin", adminChain, "", http.StatusForbidden},
-		{"refused token gets 401 on /admin", adminChain, "Bearer " + api.TokenSignedByStranger(t, "user_admin"), http.StatusUnauthorized},
+		{"keycloak panel admin token reaches /admin", adminChain, "Bearer " + keycloakAdminToken(t, realm, keycloakauth.PanelClientID), http.StatusOK},
+		{"clerk admin token gets 401 on /admin", adminChain, "Bearer " + api.Token(t, "user_admin"), http.StatusUnauthorized},
+		{"keycloak admin token of memba-web gets 401 on /admin", adminChain, "Bearer " + keycloakAdminToken(t, realm, "memba-web"), http.StatusUnauthorized},
+		{"no token gets 401 on /admin", adminChain, "", http.StatusUnauthorized},
 		{"session token reaches a general route", generalChain, "Bearer " + api.Token(t, "user_member"), http.StatusOK},
+		{"keycloak token gets 401 on a general route", generalChain, "Bearer " + keycloakAdminToken(t, realm, keycloakauth.PanelClientID), http.StatusUnauthorized},
 		{"no token gets 403 on a general route", generalChain, "", http.StatusForbidden},
 	}
 	for _, tt := range tests {
@@ -349,6 +322,56 @@ func TestBuildAuthSetup_ClerkMode(t *testing.T) {
 	}
 }
 
+// Clerk mode without keycloak_issuer: nothing can pass /admin/*, so it answers
+// 503 instead of falling back to Clerk. The general routes keep working.
+func TestBuildAuthSetup_ClerkModeWithoutIssuerClosesAdmin(t *testing.T) {
+	api := clerktest.NewAPI(t)
+	api.SetUser("user_admin", `{"role":"admin"}`)
+
+	prev, prevURL := internal.Config, clerkAPIURL
+	defer func() { internal.Config, clerkAPIURL = prev, prevURL }()
+	internal.Config.AuthProvider = internal.AuthProviderClerk
+	internal.Config.ClerkSecretKey = clerktest.SecretKey
+	internal.Config.KeycloakIssuer = ""
+	internal.Config.DevMode = false
+	clerkAPIURL = api.URL
+
+	auth, err := buildAuthSetup(context.Background())
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/status", nil)
+	req.Header.Set("Authorization", "Bearer "+api.Token(t, "user_admin"))
+	w := httptest.NewRecorder()
+	auth.admin(auth.adminRole(dummyOKHandler)).ServeHTTP(w, req)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+	req = httptest.NewRequest(http.MethodGet, "/users", nil)
+	req.Header.Set("Authorization", "Bearer "+api.Token(t, "user_admin"))
+	w = httptest.NewRecorder()
+	auth.general(dummyOKHandler).ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+// An empty keycloak_allowed_clients must never turn into "accept every client
+// of the realm", even if it gets past LoadConfig.
+func TestBuildAuthSetup_RefusesEmptyAllowedClients(t *testing.T) {
+	realm := kctest.NewRealm(t)
+
+	for _, mode := range []string{internal.AuthProviderClerk, internal.AuthProviderKeycloak} {
+		t.Run(mode, func(t *testing.T) {
+			prev := internal.Config
+			defer func() { internal.Config = prev }()
+			internal.Config.AuthProvider = mode
+			internal.Config.KeycloakIssuer = realm.Issuer
+			internal.Config.KeycloakAllowedClients = []string{}
+			internal.Config.ClerkSecretKey = "sk_test_dummy"
+
+			_, err := buildAuthSetup(context.Background())
+			require.ErrorIs(t, err, keycloakauth.ErrNoAllowedClients)
+		})
+	}
+}
+
 // An unreachable issuer must not stop startup (monitoring and alerting would go
 // down with it), and must never serve a protected route unauthenticated: the
 // Keycloak-protected routes answer 503 until discovery succeeds.
@@ -357,6 +380,7 @@ func TestBuildAuthSetup_KeycloakModeDegradesOnUnreachableIssuer(t *testing.T) {
 	defer func() { internal.Config = prev }()
 	internal.Config.AuthProvider = internal.AuthProviderKeycloak
 	internal.Config.KeycloakIssuer = "http://127.0.0.1:1/realms/gno-world"
+	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
 	internal.Config.ClerkSecretKey = "sk_test_dummy"
 	fallbackOff := false
 	internal.Config.KeycloakClerkFallback = &fallbackOff
@@ -380,6 +404,45 @@ func TestBuildAuthSetup_KeycloakModeDegradesOnUnreachableIssuer(t *testing.T) {
 	}
 }
 
+// In Keycloak mode with the Clerk fallback on, the general routes accept a
+// Clerk session but /admin/* does not: a Clerk admin token gets 401 there.
+func TestBuildAuthSetup_KeycloakModeAdminRefusesClerkWithFallbackOn(t *testing.T) {
+	api := clerktest.NewAPI(t)
+	api.SetUser("user_admin", `{"role":"admin"}`)
+	realm := kctest.NewRealm(t)
+
+	prev, prevURL := internal.Config, clerkAPIURL
+	defer func() { internal.Config, clerkAPIURL = prev, prevURL }()
+	internal.Config.AuthProvider = internal.AuthProviderKeycloak
+	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
+	internal.Config.ClerkSecretKey = clerktest.SecretKey
+	internal.Config.DevMode = false
+	fallbackOn := true
+	internal.Config.KeycloakClerkFallback = &fallbackOn
+	clerkAPIURL = api.URL
+
+	auth, err := buildAuthSetup(context.Background())
+	require.NoError(t, err)
+	clerkToken := "Bearer " + api.Token(t, "user_admin")
+
+	for name, tc := range map[string]struct {
+		chain http.Handler
+		want  int
+	}{
+		"admin refuses the clerk token":   {auth.admin(auth.adminRole(dummyOKHandler)), http.StatusUnauthorized},
+		"general accepts the clerk token": {auth.general(dummyOKHandler), http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/admin/status", nil)
+			req.Header.Set("Authorization", clerkToken)
+			w := httptest.NewRecorder()
+			tc.chain.ServeHTTP(w, req)
+			assert.Equal(t, tc.want, w.Code)
+		})
+	}
+}
+
 // With the Clerk fallback on, the general routes keep handing non-Keycloak
 // tokens to Clerk while the Keycloak issuer is unreachable, so Clerk callers
 // keep working. A Keycloak token gets 503: Clerk would answer 401, which a
@@ -391,7 +454,7 @@ func TestDualAccept_WhileIssuerUnreachable(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	verifier, err := keycloakauth.Discover(ctx, realm.Issuer, nil, keycloakauth.DefaultBackoff)
+	verifier, err := keycloakauth.Discover(ctx, realm.Issuer, []string{keycloakauth.PanelClientID}, keycloakauth.DefaultBackoff)
 	require.NoError(t, err)
 	require.False(t, verifier.Ready())
 
@@ -464,6 +527,14 @@ func TestBuildAuthSetup_KeycloakMode(t *testing.T) {
 
 	t.Run("no token gets 401", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/admin/status", nil)
+		w := httptest.NewRecorder()
+		adminChain.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusUnauthorized, w.Code)
+	})
+
+	t.Run("admin token of another realm client gets 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/admin/status", nil)
+		req.Header.Set("Authorization", "Bearer "+keycloakAdminToken(t, realm, "memba-web"))
 		w := httptest.NewRecorder()
 		adminChain.ServeHTTP(w, req)
 		assert.Equal(t, http.StatusUnauthorized, w.Code)

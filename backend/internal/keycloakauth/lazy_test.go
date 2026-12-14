@@ -101,7 +101,15 @@ func TestDiscover_UnreachableKeysAreNotReady(t *testing.T) {
 // An empty or malformed issuer is a configuration mistake no retry can fix.
 func TestDiscover_InvalidIssuerIsAnError(t *testing.T) {
 	for _, issuer := range []string{"  ", "auth.example.com/realms/gno-world", "ftp://auth.example.com", "https://"} {
-		_, err := keycloakauth.Discover(context.Background(), issuer, nil, fastBackoff)
+		_, err := keycloakauth.Discover(context.Background(), issuer, []string{keycloakauth.PanelClientID}, fastBackoff)
 		assert.Error(t, err, "issuer %q", issuer)
 	}
+}
+
+// An empty allowlist is a configuration mistake no retry fixes: Discover fails
+// at once, even for a reachable issuer.
+func TestDiscover_EmptyAllowedClientsIsAnError(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	_, err := keycloakauth.Discover(context.Background(), realm.Issuer, nil, fastBackoff)
+	assert.ErrorIs(t, err, keycloakauth.ErrNoAllowedClients)
 }

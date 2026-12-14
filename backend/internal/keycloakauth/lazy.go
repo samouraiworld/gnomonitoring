@@ -62,12 +62,15 @@ type LazyVerifier struct {
 // ready yet, and retries in the background with backoff until one attempt
 // succeeds or ctx is done.
 //
-// An empty or malformed issuerURL is an error: it is a configuration mistake
-// that no retry can fix.
+// An empty or malformed issuerURL, or an empty allowedClients, is an error: it
+// is a configuration mistake that no retry can fix.
 func Discover(ctx context.Context, issuerURL string, allowedClients []string, backoff Backoff) (*LazyVerifier, error) {
 	issuerURL = strings.TrimSpace(issuerURL)
 	if issuerURL == "" {
 		return nil, fmt.Errorf("keycloakauth: keycloak_issuer is empty")
+	}
+	if _, err := normalizeAllowedClients(allowedClients); err != nil {
+		return nil, err
 	}
 	if u, err := url.Parse(issuerURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, fmt.Errorf("keycloakauth: keycloak_issuer %q is not an http(s) URL", issuerURL)

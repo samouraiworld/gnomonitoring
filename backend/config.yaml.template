@@ -1,7 +1,12 @@
 backend_port: "8989"
 metrics_port: 8888
+# dev_mode opens every authenticated route, /admin/* included. Startup refuses
+# it when keycloak_issuer is set or auth_provider is "keycloak".
 dev_mode: false
-allow_origin: "http://localhost:3000"  # Comma-separated for multiple origins, e.g. "https://gnolove.world, https://memba.club"
+# Exact browser origins allowed by CORS, comma-separated, e.g.
+# "https://memba.club, https://panel.example.com". A request from any other
+# origin gets no Access-Control-Allow-Origin, even with a single origin listed.
+allow_origin: "http://localhost:3000"
 # Public API rate limit (per client IP). Unauthenticated routes only; values
 # <= 0 or absent use the defaults (10 req/s, burst 40). Read at startup.
 rate_limit_per_second: 10
@@ -15,9 +20,10 @@ trusted_proxy_header: ""
 # ---------------------------------------------------------------------------
 # Authentication
 # ---------------------------------------------------------------------------
-# auth_provider selects which identity provider protects the API.
+# auth_provider selects which identity provider protects the general routes.
 #   "clerk"    — the historical provider (default when this key is absent)
 #   "keycloak" — the samourai-app Keycloak realm
+# /admin/* accepts Keycloak tokens only, in both modes (see keycloak_issuer).
 # Switching is a config edit, not a code change: both paths ship in the binary,
 # coordinate provider changes with the panel; see docs/authentication.md.
 auth_provider: "clerk"
@@ -26,7 +32,8 @@ auth_provider: "clerk"
 clerk_secret_key: "sk_test...."  # change me
 # Admin access: set { "role": "admin" } in Clerk dashboard → User → Public metadata
 
-# --- Keycloak (required when auth_provider: keycloak) ---
+# --- Keycloak (required when auth_provider: keycloak; /admin/* needs it in both
+# modes and answers 503 without it) ---
 keycloak_issuer: ""  # e.g. "https://auth.kodera.io/realms/samourai-app"
 # Admin access: assign the "admin" role scoped to the gnomonitoring-panel
 # CLIENT — Keycloak admin console → Clients → gnomonitoring-panel → Users in
@@ -42,11 +49,12 @@ keycloak_issuer: ""  # e.g. "https://auth.kodera.io/realms/samourai-app"
 # never dual-accept. Defaults to true when absent.
 keycloak_clerk_fallback: true
 
-# keycloak_allowed_clients restricts which realm clients' tokens are accepted.
-# samourai-app is shared by multiple clients, so without this every present and
-# future client in the realm could authenticate here. Defaults to
-# ["gnomonitoring-panel"]; add only actual client IDs reviewed for a completed
-# migration. An empty list accepts any client in the realm — deliberate opt-out only.
+# keycloak_allowed_clients restricts which realm clients' tokens are accepted
+# (token azp), on /admin/* in both modes and on the general routes in keycloak
+# mode. samourai-app is shared by multiple clients, so without this every
+# present and future client in the realm could authenticate here. Defaults to
+# ["gnomonitoring-panel"] when absent; keep it that way unless another client's
+# Keycloak use has been reviewed. An empty list stops startup.
 keycloak_allowed_clients:
   - "gnomonitoring-panel"
 

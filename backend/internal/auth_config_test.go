@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 
+	"gopkg.in/yaml.v2"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,6 +24,9 @@ func loadConfigFrom(t *testing.T, body string) {
 	require.NoError(t, os.Chdir(dir))
 	t.Cleanup(func() { _ = os.Chdir(originalWd) })
 
+	// LoadConfig unmarshals into the existing Config: start from a blank one
+	// so keys set by an earlier test do not leak into this one.
+	Config = config{}
 	LoadConfig()
 }
 
@@ -95,4 +100,117 @@ keycloak_allowed_clients:
 `+authTestChains)
 
 	assert.Equal(t, []string{"gnomonitoring-panel", "memba-web"}, Config.KeycloakAllowedClients)
+}
+
+// The panel default also applies in Clerk mode: /admin/* checks the list in
+// every auth_provider mode.
+func TestLoadConfig_KeycloakAllowedClientsDefaultsInClerkMode(t *testing.T) {
+	loadConfigFrom(t, `
+backend_port: "8989"
+clerk_secret_key: "test_key"
+`+authTestChains)
+
+	assert.Equal(t, []string{"gnomonitoring-panel"}, Config.KeycloakAllowedClients)
+}
+
+// validateYAML parses body as config.yaml would be and validates its auth keys.
+func validateYAML(t *testing.T, body string) (config, error) {
+	t.Helper()
+	var c config
+	require.NoError(t, yaml.Unmarshal([]byte(body), &c))
+	err := validateAuthConfig(&c)
+	return c, err
+}
+
+// An empty keycloak_allowed_clients used to accept every client of the shared
+// realm. Startup must now refuse it, in both modes, however it is written.
+func TestValidateAuthConfig_RefusesEmptyAllowedClients(t *testing.T) {
+	for name, body := range map[string]string{
+		"keycloak, flow []": `
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_allowed_clients: []
+`,
+		"clerk, flow []": `
+auth_provider: "clerk"
+keycloak_allowed_clients: []
+`,
+		"keycloak, blank entry": `
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_allowed_clients: ["  "]
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := validateYAML(t, body)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "keycloak_allowed_clients is empty")
+		})
+	}
+}
+
+func TestValidateAuthConfig_AllowedClientsTrimmed(t *testing.T) {
+	c, err := validateYAML(t, `
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_allowed_clients: [" gnomonitoring-panel ", ""]
+`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gnomonitoring-panel"}, c.KeycloakAllowedClients)
+}
+
+// dev_mode disables authentication: it must not start next to a real
+// Keycloak setup.
+func TestValidateAuthConfig_DevMode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{"with keycloak_issuer in clerk mode", `
+dev_mode: true
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+`, "dev_mode must not be enabled when keycloak_issuer is set"},
+		{"with keycloak_issuer in keycloak mode", `
+dev_mode: true
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+`, "dev_mode must not be enabled when keycloak_issuer is set"},
+		{"in keycloak mode without issuer", `
+dev_mode: true
+auth_provider: "keycloak"
+`, "dev_mode runs with auth_provider"},
+		{"alone", `
+dev_mode: true
+`, ""},
+		{"with a blank keycloak_issuer", `
+dev_mode: true
+keycloak_issuer: "  "
+`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := validateYAML(t, tc.body)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func TestValidateAuthConfig_KeycloakModeNeedsIssuer(t *testing.T) {
+	_, err := validateYAML(t, `auth_provider: "keycloak"`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "keycloak_issuer is required")
+}
+
+func TestLoadConfig_AllowOriginParsing(t *testing.T) {
+	loadConfigFrom(t, `
+backend_port: "8989"
+allow_origin: "https://memba.club/, https://panel.example.com ,,"
+`+authTestChains)
+
+	assert.Equal(t, []string{"https://memba.club", "https://panel.example.com"}, Config.AllowedOrigins)
 }
