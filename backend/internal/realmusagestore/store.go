@@ -18,12 +18,16 @@ import (
 const ugnot = "ugnot"
 
 // Store stores the records of one decoded block for chainID and marks its
-// height done. Idempotent: storing the same block again changes nothing.
-func Store(db *gorm.DB, chainID string, blockTime time.Time, b *realmusage.Block) error {
+// height done. source is where the block's results came from
+// (database.RealmUsageSourceNode or RealmUsageSourceIndexer). Idempotent:
+// storing the same block again changes nothing.
+func Store(db *gorm.DB, chainID string, blockTime time.Time, b *realmusage.Block, source string) error {
 	if b == nil {
 		return errors.New("realmusagestore.Store: nil block")
 	}
-	return database.StoreRealmUsageBlock(db, chainID, b.Height, blockTime, Records(b))
+	rec := Records(b)
+	rec.Source = source
+	return database.StoreRealmUsageBlock(db, chainID, b.Height, blockTime, rec)
 }
 
 // Records turns a decoded block into rows. ChainID, Height and BlockTime

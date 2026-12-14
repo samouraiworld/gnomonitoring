@@ -65,7 +65,7 @@ func decodeFixture(t *testing.T, chain string, height int64) *realmusage.Block {
 func storeFixture(t *testing.T, db *gorm.DB, storeChain, fixtureChain string, height int64, at time.Time) *realmusage.Block {
 	t.Helper()
 	b := decodeFixture(t, fixtureChain, height)
-	require.NoError(t, realmusagestore.Store(db, storeChain, at, b))
+	require.NoError(t, realmusagestore.Store(db, storeChain, at, b, database.RealmUsageSourceNode))
 	return b
 }
 
@@ -148,6 +148,7 @@ func TestStoreRealmUsageBlock_RawRows(t *testing.T) {
 		ChainID: "gnoland-1", Height: 2182738, TxIndex: 0, MsgIndex: 0, BlockTime: at.UTC(),
 		MsgType: "call", PkgPath: "gno.land/r/gnoswap/gns", Func: "Approve", Caller: gnoswapUser,
 		Success: true, GasUsedShare: 87904347, GasEstimated: true, FeeUgnot: 96645,
+		Source: database.RealmUsageSourceNode,
 	}, normalizeMsg(msgs[0]))
 	require.Equal(t, "gno.land/r/gnoswap/router", msgs[1].PkgPath)
 
@@ -192,7 +193,7 @@ func TestStoreRealmUsageBlock_Packages(t *testing.T) {
 		Index: 0, Success: false, ErrorKind: "std.OutOfGasError",
 		Msgs: []realmusage.Msg{{Index: 0, Kind: realmusage.KindAddPackage, Realm: "gno.land/p/demo/failed", Caller: "g1x", PkgFiles: 2, PkgBytes: 10}},
 	}}}
-	require.NoError(t, realmusagestore.Store(db, "gnoland-1", at, failed))
+	require.NoError(t, realmusagestore.Store(db, "gnoland-1", at, failed, database.RealmUsageSourceNode))
 
 	var pkgs []database.RealmPackage
 	require.NoError(t, db.Where("chain_id = ?", "gnoland-1").Find(&pkgs).Error)
@@ -380,7 +381,29 @@ func TestMsgTypesMatchDecoderKinds(t *testing.T) {
 	require.Equal(t, string(realmusage.KindRun), database.RealmMsgTypeRun)
 }
 
+// TestStoreSource: the rows of a block record the source of its results;
+// storing it again from the other source replaces them.
+func TestStoreSource(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	b := decodeFixture(t, "gnoland-1", 2182738)
+	sources := func() []string {
+		var out []string
+		require.NoError(t, db.Raw(`SELECT DISTINCT source FROM realm_msgs WHERE chain_id = ?
+			UNION SELECT DISTINCT source FROM realm_storage_events WHERE chain_id = ? ORDER BY 1`,
+			"gnoland-1", "gnoland-1").Scan(&out).Error)
+		return out
+	}
+
+	require.NoError(t, realmusagestore.Store(db, "gnoland-1", at, b, database.RealmUsageSourceIndexer))
+	require.Equal(t, []string{database.RealmUsageSourceIndexer}, sources())
+	require.NoError(t, realmusagestore.Store(db, "gnoland-1", at, b, database.RealmUsageSourceNode))
+	require.Equal(t, []string{database.RealmUsageSourceNode}, sources())
+	require.Error(t, realmusagestore.Store(db, "gnoland-1", at, b, "cache"))
+	require.Equal(t, []string{database.RealmUsageSourceNode}, sources())
+}
+
 func TestStoreNilBlock(t *testing.T) {
 	db := testoutils.NewTestDB(t)
-	require.Error(t, realmusagestore.Store(db, "gnoland-1", time.Now(), nil))
+	require.Error(t, realmusagestore.Store(db, "gnoland-1", time.Now(), nil, database.RealmUsageSourceNode))
 }

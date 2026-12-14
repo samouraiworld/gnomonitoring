@@ -1,0 +1,29 @@
+{
+ "data": {
+  "getTransactions": [
+   {
+    "index": 0,
+    "hash": "0uX+wIzvF35nOUXni23ODCj/G64KiSxADNpeU6+fMZI=",
+    "success": true,
+    "block_height": 2171633,
+    "gas_wanted": 100000000,
+    "gas_used": 24771221,
+    "response": {
+     "log": "msg:0,success:true,log:,events:[]",
+     "error": "",
+     "events": [
+      {
+       "__typename": "StorageDepositEvent",
+       "bytes_delta": 89102,
+       "fee_delta": {
+        "amount": 8910200,
+        "denom": "ugnot"
+       },
+       "pkg_path": "gno.land/r/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/reimbursements/v2"
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

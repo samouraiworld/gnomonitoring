@@ -1,0 +1,107 @@
+{
+ "data": {
+  "getTransactions": [
+   {
+    "index": 0,
+    "hash": "b58e+rXuxX0faHxfejAPRAzNwxA6o1TPKQ1sr+Cy6h4=",
+    "success": true,
+    "block_height": 2182738,
+    "gas_wanted": 193289663,
+    "gas_used": 175808694,
+    "response": {
+     "log": "msg:0,success:true,log:,events:[]\nmsg:1,success:true,log:,events:[]",
+     "error": "",
+     "events": [
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "StorageDepositEvent",
+       "bytes_delta": 2175,
+       "fee_delta": {
+        "amount": 217500,
+        "denom": "ugnot"
+       },
+       "pkg_path": "gno.land/r/gnoswap/gns"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "GnoEvent"
+      },
+      {
+       "__typename": "StorageUnlockEvent",
+       "bytes_delta": -7,
+       "fee_refund": {
+        "amount": 700,
+        "denom": "ugnot"
+       },
+       "pkg_path": "gno.land/r/gnoland/wugnot"
+      },
+      {
+       "__typename": "StorageUnlockEvent",
+       "bytes_delta": -4266,
+       "fee_refund": {
+        "amount": 426600,
+        "denom": "ugnot"
+       },
+       "pkg_path": "gno.land/r/gnoswap/gns"
+      },
+      {
+       "__typename": "StorageDepositEvent",
+       "bytes_delta": 70,
+       "fee_delta": {
+        "amount": 7000,
+        "denom": "ugnot"
+       },
+       "pkg_path": "gno.land/r/gnoswap/protocol_fee"
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

@@ -7,6 +7,14 @@ the flag from the panel (`Realm Usage` page, "Collection" switch of the
 selected chain) or with `PUT /admin/config/thresholds`. Turning it off keeps
 the stored data; turning it on again later leaves a gap.
 
+The results of each block's transactions come from the node's
+`/block_results`. When that call fails for a height, they come from the
+chain's tx-indexer instead (its `graphqls` endpoints): one query for that
+height, accepted only if it holds exactly the block's transactions. A height
+neither source answers stays pending and is retried by the hourly repair. The
+answers below are the same whatever the source; the raw rows record theirs
+(`source`: `node` or `indexer`) for operators, and no route exposes it.
+
 | Route | Access |
 | --- | --- |
 | `GET /api/realms/top` | public, rate-limited per IP |

@@ -1,6 +1,11 @@
 package database
 
-import "time"
+import (
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+)
 
 // Realm usage tables (spec "realm usage", section 6). Every table is led by
 // chain_id and keyed by a composite primary key. The daily tables also carry
@@ -10,6 +15,17 @@ import "time"
 // realm_usage_retention_raw_days of data; the hourly aggregator rolls them
 // up into the daily tables and prunes them (see RollupRealmUsage and
 // PruneRealmUsage).
+
+// Source values of the raw rows (realm_msgs, realm_storage_events): where
+// the transaction results of the height came from.
+const (
+	// RealmUsageSourceNode is the node's /block_results. Rows written before
+	// the source column existed have it.
+	RealmUsageSourceNode = "node"
+	// RealmUsageSourceIndexer is the chain's tx-indexer (GraphQL), asked
+	// when /block_results failed for the height.
+	RealmUsageSourceIndexer = "indexer"
+)
 
 // Block status values of realm_usage_blocks.
 const (
@@ -50,6 +66,8 @@ type RealmMsg struct {
 	FeeUgnot int64 `gorm:"column:fee_ugnot;not null"`
 	// ErrorKind is the transaction's error type, empty on success.
 	ErrorKind string `gorm:"column:error_kind;not null"`
+	// Source is RealmUsageSourceNode or RealmUsageSourceIndexer.
+	Source string `gorm:"column:source;type:text;not null;default:'node'"`
 }
 
 func (RealmMsg) TableName() string { return "realm_msgs" }
@@ -71,6 +89,8 @@ type RealmStorageEvent struct {
 	// Indirect is true when the transaction holds a MsgRun or when PkgPath
 	// is not the realm of any of its messages.
 	Indirect bool `gorm:"column:indirect;not null"`
+	// Source is RealmUsageSourceNode or RealmUsageSourceIndexer.
+	Source string `gorm:"column:source;type:text;not null;default:'node'"`
 }
 
 func (RealmStorageEvent) TableName() string { return "realm_storage_events" }
@@ -206,6 +226,43 @@ type RealmUsageChain struct {
 }
 
 func (RealmUsageChain) TableName() string { return "realm_usage_chains" }
+
+// ApplyRealmUsageSourceMigration adds the source column to the raw realm
+// usage tables of a database created before it. Existing rows all came from
+// block_results, so the column defaults to RealmUsageSourceNode. Postgres
+// adds a column with a constant default without rewriting the table. A
+// database without the tables (new, or before realm usage) is left to
+// AutoMigrate, which creates them with the column. Idempotent. Schema only:
+// it reads and writes no row, so no chain_id scoping applies.
+func ApplyRealmUsageSourceMigration(db *gorm.DB) error {
+	for _, table := range []string{"realm_msgs", "realm_storage_events"} {
+		// Checked first: ALTER TABLE locks the table even when the column
+		// is already there.
+		var missing bool
+		if err := db.Raw(`SELECT to_regclass(current_schema() || '.' || ?) IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'source')`,
+			table, table).Scan(&missing).Error; err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+		if !missing {
+			continue
+		}
+		// Bounded wait for the table lock: a long query on the table fails
+		// the start with an error instead of stalling it and every query
+		// queued behind the ALTER.
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(`SET LOCAL lock_timeout = '10s'`).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`ALTER TABLE ` + table +
+				` ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'node'`).Error
+		}); err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+	}
+	return nil
+}
 
 // realmUsageModels lists the realm usage tables for AutoMigrate.
 func realmUsageModels() []any {
