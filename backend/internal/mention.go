@@ -80,10 +80,7 @@ func DiscordAllowedMentionsFor(mentions []string) DiscordAllowedMentions {
 // on Discord/Slack webhooks carry mentions; contacts with an empty tag are
 // skipped since there is nobody to ping.
 func mentionsForAlert(db *gorm.DB, level, webhookType, userID, moniker string, webhookID int) ([]string, error) {
-	if level != "CRITICAL" && level != "WARNING" {
-		return nil, nil
-	}
-	if webhookType != "discord" && webhookType != "slack" {
+	if !alertCarriesMentions(level, webhookType) {
 		return nil, nil
 	}
 	var tags []string
@@ -91,6 +88,49 @@ func mentionsForAlert(db *gorm.DB, level, webhookType, userID, moniker string, w
 		Where("user_id = ? AND moniker = ? AND id_webhook = ? AND mention_tag <> ''", userID, moniker, webhookID).
 		Order("id ASC").
 		Pluck("mention_tag", &tags).Error; err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
+// alertCarriesMentions is the gate shared by every alert that tags contacts:
+// only WARNING and CRITICAL alerts on Discord/Slack webhooks ping anyone.
+func alertCarriesMentions(level, webhookType string) bool {
+	if level != "CRITICAL" && level != "WARNING" {
+		return false
+	}
+	return webhookType == "discord" || webhookType == "slack"
+}
+
+// chainMentionsForAlert returns the mention tags for a chain-wide alert (a
+// chain halt or a stalled chain) sent to one validator webhook: the distinct
+// non-empty tags of the contacts that userID attached to webhookID, for the
+// validators currently in chainID's valset. A contact whose validator does
+// not run on chainID is not tagged, even through a webhook that follows every
+// chain (chain_id NULL). The same WARNING/CRITICAL and Discord/Slack gate as
+// mentionsForAlert applies. Tags keep the order of their first contact.
+//
+// "Currently in the valset" is addr_monikers.voting_power > 0 on chainID,
+// kept fresh by InitMonikerMap and ZeroDepartedVotingPower. The validator is
+// named the way every other query names it (database.MonikerSQL), so a
+// contact matches whenever it would match that validator's own alerts.
+func chainMentionsForAlert(db *gorm.DB, level, webhookType, userID string, webhookID int, chainID string) ([]string, error) {
+	if !alertCarriesMentions(level, webhookType) {
+		return nil, nil
+	}
+	var tags []string
+	if err := db.Raw(`
+		SELECT ac.mention_tag
+		FROM alert_contacts ac
+		WHERE ac.user_id = ? AND ac.id_webhook = ? AND ac.mention_tag <> ''
+		  AND ac.moniker IN (
+			SELECT `+database.MonikerSQL("am.chain_id", "am.addr", database.MonikerFallbackEmpty)+`
+			FROM addr_monikers am
+			WHERE am.chain_id = ? AND am.voting_power > 0
+		  )
+		GROUP BY ac.mention_tag
+		ORDER BY MIN(ac.id)`,
+		userID, webhookID, chainID).Scan(&tags).Error; err != nil {
 		return nil, err
 	}
 	return tags, nil

@@ -187,6 +187,16 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Contact tags on chain halt and stuck alerts** — the WARNING and CRITICAL
+  GovDAO halt notices (scheduled, moved, version changed, 60- and 5-minute
+  reminders, reached) and the "Blockchain stuck" alert now mention, on each
+  Discord/Slack validator webhook, the owner's alert contacts linked to that
+  webhook whose validator is in the halted chain's current valset
+  (`addr_monikers.voting_power > 0`), each tag once. A webhook that follows
+  every chain tags only the contacts of validators on the chain that stops.
+  Cancelled and resumed notices, Telegram, and the other chain-wide info
+  alerts (BFT, latency, ...) stay untagged. No schema change.
+
 - **Realm usage tx-indexer fallback** — when `block_results` fails for a
   height (after the RPC pool's retries), realm usage now reads that height's
   transactions from the chain's tx-indexer (`graphqls` endpoints, tried in

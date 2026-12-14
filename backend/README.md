@@ -280,7 +280,12 @@ curl -X POST http://localhost:8989/alert-contacts \
 ```
 
 A contact is mentioned on WARNING and CRITICAL alerts for its validator
-`moniker`, through the linked webhook only. `mention_tag` is a Discord user ID
+`moniker`, through the linked webhook only. It is also mentioned, through the
+same webhook, on the WARNING and CRITICAL alerts that say a chain stops (GovDAO
+halt notices and "Blockchain stuck"), but only for a chain where its validator
+is currently in the valset; a person listed for several such validators is
+tagged once. Cancelled and resumed halt notices tag nobody, and Telegram never
+carries mentions. `mention_tag` is a Discord user ID
 (`123…`), a role ID prefixed with `&` (`&123…`), a pasted `<@id>` / `<@&id>`
 (normalized on write), or empty (no ping). Role mentions are Discord-only.
 
