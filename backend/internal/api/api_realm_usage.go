@@ -381,8 +381,13 @@ type realmUsageAPI struct {
 	slots chan struct{}
 }
 
+// realmUsageNow is the clock every realmUsageAPI starts with. The admin
+// caller route builds its realmUsageAPI per request, so tests pin its clock
+// here rather than on an instance.
+var realmUsageNow = time.Now
+
 func newRealmUsageAPI(db *gorm.DB) *realmUsageAPI {
-	return &realmUsageAPI{db: db, now: time.Now, slots: make(chan struct{}, realmUsageMaxConcurrent)}
+	return &realmUsageAPI{db: db, now: realmUsageNow, slots: make(chan struct{}, realmUsageMaxConcurrent)}
 }
 
 // registerRealmUsageRoutes adds the public realm usage routes through the
