@@ -141,14 +141,18 @@ func dualAccept(verifier tokenVerifier, clerkProtect func(http.Handler) http.Han
 	}
 }
 
-// keycloakAdminRoleMiddleware replaces the Clerk path's live API call
-// (a Clerk user lookup + publicMetadata.role check) with a role claim already present
-// in the validated token — no network round-trip per admin request. Must be
-// chained after a middleware that put Keycloak claims on the context.
+// keycloakAdminRoleMiddleware admits a request only when its token was issued
+// to the panel client itself (azp, no aud fallback) and carries the admin
+// role on that client. The verifier already limited azp to
+// keycloak_allowed_clients; this is stricter on purpose: a token obtained by
+// another allowed client also carries the user's panel roles (Keycloak's full
+// scope), so without the azp check a flaw in that other app would reach
+// /admin. Must be chained after a middleware that put Keycloak claims on the
+// context.
 func keycloakAdminRoleMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := keycloakauth.ClaimsFromContext(r.Context())
-		if !ok {
+		if !ok || claims.AuthorizedParty != keycloakauth.PanelClientID {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}

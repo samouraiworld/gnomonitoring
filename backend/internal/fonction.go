@@ -195,6 +195,10 @@ func validateAuthConfig(c *config) error {
 		return fmt.Errorf("dev_mode must not be enabled when keycloak_issuer is set: " +
 			"dev_mode disables authentication; remove one of the two")
 	}
+	if c.DevMode && strings.TrimSpace(c.ClerkSecretKey) != "" {
+		return fmt.Errorf("dev_mode must not be enabled when clerk_secret_key is set: " +
+			"dev_mode disables authentication; remove one of the two")
+	}
 	if c.DevMode && c.AuthProvider == AuthProviderKeycloak {
 		return fmt.Errorf("dev_mode runs with auth_provider %q and no keycloak_issuer, got auth_provider %q",
 			AuthProviderClerk, c.AuthProvider)
@@ -229,6 +233,54 @@ func validateAuthConfig(c *config) error {
 	}
 	return nil
 }
+
+// parseAllowedOrigins splits allow_origin (comma-separated) into exact origins.
+// A browser's Origin header never ends with "/", so a trailing slash in the
+// config is dropped rather than making that origin never match.
+func parseAllowedOrigins(raw string) []string {
+	var origins []string
+	for _, part := range strings.Split(raw, ",") {
+		if origin := strings.TrimRight(strings.TrimSpace(part), "/"); origin != "" {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
+}
+
+// validateAllowedOrigins refuses the "*" wildcard outside dev_mode: production
+// lists exact origins.
+func validateAllowedOrigins(c *config) error {
+	if slices.Contains(c.AllowedOrigins, "*") && !c.DevMode {
+		return fmt.Errorf("allow_origin must list exact origins outside dev_mode, got %q", c.AllowOrigin)
+	}
+	return nil
+}
+
+// authKeys are the config keys read once at startup to build the auth
+// middlewares (internal/api/auth.go) or read on every request against them
+// (dev_mode). ReloadConfig refuses to change them: that needs a restart.
+type authKeys struct {
+	devMode        bool
+	authProvider   string
+	keycloakIssuer string
+	allowedClients string
+	clerkFallback  bool
+	clerkSecretKey string
+}
+
+func authKeysOf(c *config) authKeys {
+	return authKeys{
+		devMode:        c.DevMode,
+		authProvider:   c.AuthProvider,
+		keycloakIssuer: c.KeycloakIssuer,
+		allowedClients: strings.Join(c.KeycloakAllowedClients, ","),
+		clerkFallback:  c.ClerkFallbackEnabled(),
+		clerkSecretKey: c.ClerkSecretKey,
+	}
+}
+
+// startupAuth holds the auth keys LoadConfig validated.
+var startupAuth authKeys
 
 // EnabledChains holds the IDs of all chains with Enabled: true, sorted alphabetically.
 var EnabledChains []string
@@ -316,6 +368,7 @@ func LoadConfig() {
 	if err := validateAuthConfig(&Config); err != nil {
 		log.Fatalf("Config error: %v", err)
 	}
+	startupAuth = authKeysOf(&Config)
 	log.Printf("Auth provider: %s (keycloak clerk fallback: %v, allowed clients: %v)",
 		Config.AuthProvider, *Config.KeycloakClerkFallback, Config.KeycloakAllowedClients)
 	if Config.KeycloakIssuer == "" && !Config.DevMode {
@@ -351,19 +404,9 @@ func LoadConfig() {
 	}
 	log.Printf("Default chain: %v", Config.DefaultChain)
 
-	// Parse comma-separated origins into a slice for exact CORS matching. A
-	// browser's Origin header never ends with "/", so a trailing slash in the
-	// config would make that origin never match.
-	Config.AllowedOrigins = nil
-	for _, raw := range strings.Split(Config.AllowOrigin, ",") {
-		origin := strings.TrimRight(strings.TrimSpace(raw), "/")
-		if origin != "" {
-			Config.AllowedOrigins = append(Config.AllowedOrigins, origin)
-		}
-	}
-	if slices.Contains(Config.AllowedOrigins, "*") && !Config.DevMode {
-		log.Printf("[cors] WARNING: allow_origin contains \"*\": every site may call this API from a browser; " +
-			"list exact origins outside dev_mode")
+	Config.AllowedOrigins = parseAllowedOrigins(Config.AllowOrigin)
+	if err := validateAllowedOrigins(&Config); err != nil {
+		log.Fatalf("Config error: %v", err)
 	}
 
 	log.Printf("DevMode value: %v", Config.DevMode)
@@ -397,6 +440,20 @@ func ReloadConfig() error {
 	if err := yaml.Unmarshal(data, &newCfg); err != nil {
 		return fmt.Errorf("ReloadConfig: %w", err)
 	}
+	// Same checks and defaults as LoadConfig: an unvalidated reload could turn
+	// dev_mode on next to real auth, and would leave keycloak_allowed_clients
+	// nil, which WriteConfig then saves as [] and the next start refuses.
+	if err := validateAuthConfig(&newCfg); err != nil {
+		return fmt.Errorf("ReloadConfig: %w", err)
+	}
+	if authKeysOf(&newCfg) != startupAuth {
+		return fmt.Errorf("ReloadConfig: dev_mode, auth_provider, keycloak_*, or clerk_secret_key changed; " +
+			"they apply only at startup: restart the backend instead")
+	}
+	newCfg.AllowedOrigins = parseAllowedOrigins(newCfg.AllowOrigin)
+	if err := validateAllowedOrigins(&newCfg); err != nil {
+		return fmt.Errorf("ReloadConfig: %w", err)
+	}
 	ConfigMu.Lock()
 	defer ConfigMu.Unlock()
 	Config = newCfg
@@ -407,12 +464,6 @@ func ReloadConfig() error {
 		}
 	}
 	sort.Strings(EnabledChains)
-	Config.AllowedOrigins = nil
-	for _, raw := range strings.Split(Config.AllowOrigin, ",") {
-		if origin := strings.TrimSpace(raw); origin != "" {
-			Config.AllowedOrigins = append(Config.AllowedOrigins, origin)
-		}
-	}
 	log.Printf("[config] reloaded: enabled chains=%v", EnabledChains)
 	return nil
 }

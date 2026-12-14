@@ -11,7 +11,7 @@ nano config.yaml
 ```
 
 Set `dev_mode: true` in `config.yaml` to bypass authentication entirely
-(startup refuses it when `keycloak_issuer` is set). Otherwise pick an identity provider with `auth_provider` (`clerk` or
+(startup refuses it when `keycloak_issuer` or `clerk_secret_key` is set). Otherwise pick an identity provider with `auth_provider` (`clerk` or
 `keycloak`) — see [docs/authentication.md](../docs/authentication.md).
 
 2. **Run with Docker**
@@ -343,7 +343,7 @@ graphql: "indexer.test9.testnets.gno.land/graphql/query"
 auth_provider: "clerk"                    # "clerk" or "keycloak"
 clerk_secret_key: "sk_test_..."           # Clerk authentication key
 keycloak_issuer: ""                       # required when auth_provider: keycloak; /admin/* needs it in both modes
-dev_mode: false                           # Set to true for local development (refused with keycloak_issuer)
+dev_mode: false                           # Set to true for local development (refused with keycloak_issuer or clerk_secret_key)
 ```
 
 ### Development vs Production Mode
@@ -351,7 +351,7 @@ dev_mode: false                           # Set to true for local development (r
 **For Local Development:**
 ```yaml
 dev_mode: true                            # Enable development mode
-clerk_secret_key: ""                      # Can be empty in dev mode
+clerk_secret_key: ""                      # Must be empty in dev mode
 ```
 
 **For Production (Clerk):**

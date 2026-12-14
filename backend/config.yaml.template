@@ -1,11 +1,13 @@
 backend_port: "8989"
 metrics_port: 8888
 # dev_mode opens every authenticated route, /admin/* included. Startup refuses
-# it when keycloak_issuer is set or auth_provider is "keycloak".
+# it when keycloak_issuer or clerk_secret_key is set, or auth_provider is
+# "keycloak".
 dev_mode: false
 # Exact browser origins allowed by CORS, comma-separated, e.g.
 # "https://memba.club, https://panel.example.com". A request from any other
 # origin gets no Access-Control-Allow-Origin, even with a single origin listed.
+# "*" is accepted only with dev_mode: true.
 allow_origin: "http://localhost:3000"
 # Public API rate limit (per client IP). Unauthenticated routes only; values
 # <= 0 or absent use the defaults (10 req/s, burst 40). Read at startup.
@@ -23,7 +25,8 @@ trusted_proxy_header: ""
 # auth_provider selects which identity provider protects the general routes.
 #   "clerk"    — the historical provider (default when this key is absent)
 #   "keycloak" — the samourai-app Keycloak realm
-# /admin/* accepts Keycloak tokens only, in both modes (see keycloak_issuer).
+# /admin/* accepts Keycloak tokens only, in both modes, issued to the
+# gnomonitoring-panel client (see keycloak_issuer).
 # Switching is a config edit, not a code change: both paths ship in the binary,
 # coordinate provider changes with the panel; see docs/authentication.md.
 auth_provider: "clerk"
@@ -50,11 +53,12 @@ keycloak_issuer: ""  # e.g. "https://auth.kodera.io/realms/samourai-app"
 keycloak_clerk_fallback: true
 
 # keycloak_allowed_clients restricts which realm clients' tokens are accepted
-# (token azp), on /admin/* in both modes and on the general routes in keycloak
-# mode. samourai-app is shared by multiple clients, so without this every
-# present and future client in the realm could authenticate here. Defaults to
-# ["gnomonitoring-panel"] when absent; keep it that way unless another client's
-# Keycloak use has been reviewed. An empty list stops startup.
+# (token azp) in keycloak mode, and is checked on /admin/* in both modes
+# (/admin/* also requires azp gnomonitoring-panel). samourai-app is shared by
+# multiple clients, so without this every present and future client in the
+# realm could authenticate here. Defaults to ["gnomonitoring-panel"] when
+# absent; keep it that way unless another client's Keycloak use has been
+# reviewed. An empty list stops startup.
 keycloak_allowed_clients:
   - "gnomonitoring-panel"
 

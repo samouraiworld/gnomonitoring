@@ -9,9 +9,9 @@ selected at runtime by the `auth_provider` key in `config.yaml`:
 | `keycloak` | JWKS signature/issuer/expiry check against the realm's OIDC discovery document (`internal/keycloakauth`) | the `admin` role on the `gnomonitoring-panel` **client**, read straight out of the validated token |
 
 `auth_provider` selects the provider of the general routes only. `/admin/*`
-accepts Keycloak tokens only, in **both** modes: a token from a client in
-`keycloak_allowed_clients`, carrying the `admin` role on the
-`gnomonitoring-panel` client. A Clerk token on `/admin/*` gets `401`, even with
+accepts Keycloak tokens only, in **both** modes: a token issued to the
+`gnomonitoring-panel` client itself (`azp`, with no `aud` fallback), carrying
+the `admin` role on that client. A Clerk token on `/admin/*` gets `401`, even with
 the Clerk admin role and even with the Clerk fallback on. So `keycloak_issuer`
 is needed in both modes for the admin panel to work; without it `/admin/*`
 answers `503` and startup logs a warning.
@@ -35,8 +35,8 @@ API rate limit.
 `dev_mode: true` bypasses all of this: every authenticated route, `/admin/*`
 included, is open, and the user id comes from the `X-Debug-UserID` header, or
 defaults to `local-dev-user`. So startup refuses `dev_mode: true` when
-`keycloak_issuer` is set (or `auth_provider` is `keycloak`): dev mode can only
-run where no real authentication is configured. The peer address is not used as
+`keycloak_issuer` or `clerk_secret_key` is set (or `auth_provider` is
+`keycloak`): dev mode can only run where no real authentication is configured. The peer address is not used as
 a guard: behind a local reverse proxy every request looks local.
 
 ## Recorded migration state (2026-11-02)
@@ -131,9 +131,12 @@ in favour of this one.
 
 It defaults to `["gnomonitoring-panel"]` when the key is absent, in both modes.
 An explicitly empty list (`[]`, or only blank entries) stops startup: it used to
-accept every client in the realm. The same list guards `/admin/*`, so a token
-obtained by another client (for example `memba-web`) gets `401` there even when
-its user holds the panel `admin` role. Keep it to `["gnomonitoring-panel"]`:
+accept every client in the realm. `/admin/*` is stricter than the list: it
+requires `azp == gnomonitoring-panel`, so a token obtained by any other client
+(for example `memba-web`) gets `401` there even when the list allows that client
+and its user holds the panel `admin` role. A token obtained by another client
+carries the user's panel roles too (Keycloak full scope), so this check is what
+keeps a flaw in another app away from `/admin`. Keep it to `["gnomonitoring-panel"]`:
 Memba's planned login does not use Keycloak, so `memba-web` does not belong
 here. Add another application only after its Keycloak use has been reviewed.
 
@@ -232,8 +235,8 @@ port, no path; a trailing `/` is dropped). `Access-Control-Allow-Origin` is sent
 only when the request's `Origin` equals one of them, also when only one origin
 is configured: a request from any other site gets no allow header, and the
 browser blocks it. Every response carries `Vary: Origin`. `"*"` sends
-`Access-Control-Allow-Origin: *`; it is meant for the dev chain only and startup
-logs a warning outside `dev_mode`.
+`Access-Control-Allow-Origin: *`; it is accepted only with `dev_mode: true` (dev
+chain), and startup refuses it otherwise.
 
 There is no `Access-Control-Allow-Credentials` and no cookie: credentials
 travel only in the `Authorization` header, which a cross-site form or image
@@ -242,6 +245,13 @@ new CSRF review.
 
 Production must list every browser origin that calls the API: the panel and
 Memba (`https://memba.club`, and any other Memba origin still served).
+
+## Config reload
+
+`POST /admin/config/reload` runs the same checks and defaults as startup and
+refuses a file that changes `dev_mode`, `auth_provider`, `keycloak_issuer`,
+`keycloak_allowed_clients`, `keycloak_clerk_fallback` or `clerk_secret_key`: the
+auth middlewares are built once at startup, so those keys need a restart.
 
 ## Rollback
 

@@ -25,7 +25,10 @@ func loadConfigFrom(t *testing.T, body string) {
 	t.Cleanup(func() { _ = os.Chdir(originalWd) })
 
 	// LoadConfig unmarshals into the existing Config: start from a blank one
-	// so keys set by an earlier test do not leak into this one.
+	// so keys set by an earlier test do not leak into this one, and put the
+	// previous state back so this test does not leak into later ones.
+	prevConfig, prevAuth, prevChains := Config, startupAuth, EnabledChains
+	t.Cleanup(func() { Config, startupAuth, EnabledChains = prevConfig, prevAuth, prevChains })
 	Config = config{}
 	LoadConfig()
 }
@@ -180,6 +183,10 @@ keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
 dev_mode: true
 auth_provider: "keycloak"
 `, "dev_mode runs with auth_provider"},
+		{"with clerk_secret_key", `
+dev_mode: true
+clerk_secret_key: "sk_live_abc"
+`, "dev_mode must not be enabled when clerk_secret_key is set"},
 		{"alone", `
 dev_mode: true
 `, ""},
@@ -213,4 +220,84 @@ allow_origin: "https://memba.club/, https://panel.example.com ,,"
 `+authTestChains)
 
 	assert.Equal(t, []string{"https://memba.club", "https://panel.example.com"}, Config.AllowedOrigins)
+}
+
+func TestValidateAllowedOrigins_WildcardOnlyInDevMode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		c       config
+		wantErr bool
+	}{
+		{"wildcard outside dev_mode", config{AllowOrigin: "*", AllowedOrigins: []string{"*"}}, true},
+		{"wildcard among exact origins", config{AllowOrigin: "https://memba.club,*", AllowedOrigins: []string{"https://memba.club", "*"}}, true},
+		{"wildcard in dev_mode", config{DevMode: true, AllowOrigin: "*", AllowedOrigins: []string{"*"}}, false},
+		{"exact origins", config{AllowedOrigins: []string{"https://memba.club"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateAllowedOrigins(&tc.c)
+			assert.Equal(t, tc.wantErr, err != nil, "err = %v", err)
+		})
+	}
+}
+
+// reloadFrom writes body over the config.yaml of the current test directory
+// and runs ReloadConfig.
+func reloadFrom(t *testing.T, body string) error {
+	t.Helper()
+	require.NoError(t, os.WriteFile("config.yaml", []byte(body), 0o600))
+	return ReloadConfig()
+}
+
+const reloadBase = `
+backend_port: "8989"
+allow_origin: "https://memba.club/"
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+`
+
+// A reload runs the startup checks and defaults, and refuses to change the
+// keys the auth middlewares were built from.
+func TestReloadConfig(t *testing.T) {
+	loadConfigFrom(t, reloadBase+authTestChains)
+
+	t.Run("same auth keys: defaults and origins as at startup", func(t *testing.T) {
+		require.NoError(t, reloadFrom(t, reloadBase+authTestChains))
+		assert.Equal(t, []string{"gnomonitoring-panel"}, Config.KeycloakAllowedClients)
+		assert.Equal(t, []string{"https://memba.club"}, Config.AllowedOrigins)
+	})
+	t.Run("dev_mode turned on is refused", func(t *testing.T) {
+		require.Error(t, reloadFrom(t, reloadBase+"dev_mode: true\n"+authTestChains))
+		assert.False(t, Config.DevMode)
+	})
+	t.Run("allowed clients changed is refused", func(t *testing.T) {
+		err := reloadFrom(t, reloadBase+`keycloak_allowed_clients: ["gnomonitoring-panel", "memba-web"]`+"\n"+authTestChains)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "restart")
+	})
+	t.Run("empty allowed clients is refused", func(t *testing.T) {
+		require.Error(t, reloadFrom(t, reloadBase+"keycloak_allowed_clients: []\n"+authTestChains))
+	})
+	t.Run("wildcard origin is refused", func(t *testing.T) {
+		require.Error(t, reloadFrom(t, `
+backend_port: "8989"
+allow_origin: "*"
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+`+authTestChains))
+		assert.Equal(t, []string{"https://memba.club"}, Config.AllowedOrigins)
+	})
+}
+
+// WriteConfig after a reload must save a config the next start accepts.
+func TestReloadThenWriteConfig_RestartsCleanly(t *testing.T) {
+	loadConfigFrom(t, reloadBase+authTestChains)
+	require.NoError(t, reloadFrom(t, reloadBase+authTestChains))
+	require.NoError(t, WriteConfig())
+
+	data, err := os.ReadFile("config.yaml")
+	require.NoError(t, err)
+	var c config
+	require.NoError(t, yaml.Unmarshal(data, &c))
+	require.NoError(t, validateAuthConfig(&c))
+	assert.Equal(t, []string{"gnomonitoring-panel"}, c.KeycloakAllowedClients)
 }

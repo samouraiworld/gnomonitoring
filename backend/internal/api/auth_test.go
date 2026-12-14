@@ -37,7 +37,8 @@ func newTestClerk(t *testing.T) (*clerktest.API, *clerkauth.Client) {
 
 func TestKeycloakAdminRoleMiddleware_AllowsAdmin(t *testing.T) {
 	ctx := keycloakauth.NewClaimsContext(context.Background(), &keycloakauth.Claims{
-		Subject: "kc-sub-1",
+		Subject:         "kc-sub-1",
+		AuthorizedParty: keycloakauth.PanelClientID,
 		ResourceAccess: map[string]keycloakauth.ClientRoles{
 			keycloakauth.PanelClientID: {Roles: []string{"admin"}},
 		},
@@ -51,7 +52,10 @@ func TestKeycloakAdminRoleMiddleware_AllowsAdmin(t *testing.T) {
 }
 
 func TestKeycloakAdminRoleMiddleware_RejectsNonAdmin(t *testing.T) {
-	ctx := keycloakauth.NewClaimsContext(context.Background(), &keycloakauth.Claims{Subject: "kc-sub-1"})
+	ctx := keycloakauth.NewClaimsContext(context.Background(), &keycloakauth.Claims{
+		Subject:         "kc-sub-1",
+		AuthorizedParty: keycloakauth.PanelClientID,
+	})
 	req := httptest.NewRequest(http.MethodGet, "/admin/status", nil).WithContext(ctx)
 	w := httptest.NewRecorder()
 
@@ -65,9 +69,10 @@ func TestKeycloakAdminRoleMiddleware_RejectsNonAdmin(t *testing.T) {
 // client-scoped rather than realm-wide.
 func TestKeycloakAdminRoleMiddleware_RejectsOtherClientAdmin(t *testing.T) {
 	ctx := keycloakauth.NewClaimsContext(context.Background(), &keycloakauth.Claims{
-		Subject:        "kc-sub-1",
-		RealmAccess:    keycloakauth.ClientRoles{Roles: []string{"admin"}},
-		ResourceAccess: map[string]keycloakauth.ClientRoles{"memba-web": {Roles: []string{"admin"}}},
+		Subject:         "kc-sub-1",
+		AuthorizedParty: keycloakauth.PanelClientID,
+		RealmAccess:     keycloakauth.ClientRoles{Roles: []string{"admin"}},
+		ResourceAccess:  map[string]keycloakauth.ClientRoles{"memba-web": {Roles: []string{"admin"}}},
 	})
 	req := httptest.NewRequest(http.MethodGet, "/admin/status", nil).WithContext(ctx)
 	w := httptest.NewRecorder()
@@ -75,6 +80,33 @@ func TestKeycloakAdminRoleMiddleware_RejectsOtherClientAdmin(t *testing.T) {
 	keycloakAdminRoleMiddleware(dummyOKHandler).ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+// A token obtained by another client carries the user's panel roles too
+// (Keycloak full scope). Only a token issued to the panel itself opens /admin,
+// and a missing azp is not replaced by aud here.
+func TestKeycloakAdminRoleMiddleware_RequiresPanelAzp(t *testing.T) {
+	for name, azp := range map[string]string{
+		"another client": "memba-web",
+		"no azp":         "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := keycloakauth.NewClaimsContext(context.Background(), &keycloakauth.Claims{
+				Subject:         "kc-sub-1",
+				AuthorizedParty: azp,
+				Audience:        []string{keycloakauth.PanelClientID},
+				ResourceAccess: map[string]keycloakauth.ClientRoles{
+					keycloakauth.PanelClientID: {Roles: []string{"admin"}},
+				},
+			})
+			req := httptest.NewRequest(http.MethodGet, "/admin/status", nil).WithContext(ctx)
+			w := httptest.NewRecorder()
+
+			keycloakAdminRoleMiddleware(dummyOKHandler).ServeHTTP(w, req)
+
+			assert.Equal(t, http.StatusUnauthorized, w.Code)
+		})
+	}
 }
 
 func TestKeycloakAdminRoleMiddleware_RejectsMissingClaims(t *testing.T) {
@@ -400,6 +432,42 @@ func TestBuildAuthSetup_KeycloakModeDegradesOnUnreachableIssuer(t *testing.T) {
 			w := httptest.NewRecorder()
 			chain.ServeHTTP(w, req)
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+	}
+}
+
+// Even when another client is in keycloak_allowed_clients (accepted on the
+// general routes), its tokens do not open /admin.
+func TestBuildAuthSetup_AdminNeedsPanelClientEvenIfOtherClientAllowed(t *testing.T) {
+	realm := kctest.NewRealm(t)
+
+	prev := internal.Config
+	defer func() { internal.Config = prev }()
+	internal.Config.AuthProvider = internal.AuthProviderKeycloak
+	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID, "memba-web"}
+	internal.Config.ClerkSecretKey = "sk_test_dummy"
+	internal.Config.DevMode = false
+	fallbackOff := false
+	internal.Config.KeycloakClerkFallback = &fallbackOff
+
+	auth, err := buildAuthSetup(context.Background())
+	require.NoError(t, err)
+	membaAdmin := "Bearer " + keycloakAdminToken(t, realm, "memba-web")
+
+	for name, tc := range map[string]struct {
+		chain http.Handler
+		want  int
+	}{
+		"admin refuses the memba-web token":   {auth.admin(auth.adminRole(dummyOKHandler)), http.StatusUnauthorized},
+		"general accepts the memba-web token": {auth.general(dummyOKHandler), http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/admin/status", nil)
+			req.Header.Set("Authorization", membaAdmin)
+			w := httptest.NewRecorder()
+			tc.chain.ServeHTTP(w, req)
+			assert.Equal(t, tc.want, w.Code)
 		})
 	}
 }

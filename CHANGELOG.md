@@ -11,20 +11,24 @@ Entries are ordered newest-first within each section.
 
 - **`/admin/*` is Keycloak-only in every `auth_provider` mode; CORS sends an
   allow header only on an exact origin match** — in `clerk` mode `/admin/*`
-  used to accept a Clerk session with the Clerk `admin` role; it now accepts
-  only a Keycloak token from a client in `keycloak_allowed_clients` with the
-  `admin` role on `gnomonitoring-panel`, as in `keycloak` mode. Without
-  `keycloak_issuer`, `/admin/*` answers 503. An explicitly empty
-  `keycloak_allowed_clients` stops startup instead of accepting every client of
-  the realm (absent still means `["gnomonitoring-panel"]`, now in both modes).
-  `dev_mode` refuses to start when `keycloak_issuer` is set or `auth_provider`
-  is `keycloak`. With exactly one `allow_origin`, that origin was sent back
-  whatever the request `Origin`; now `Access-Control-Allow-Origin` is sent only
-  when the request `Origin` equals a configured origin (or `"*"` is configured),
-  and every response carries `Vary: Origin`. A trailing `/` in `allow_origin` is
-  dropped. Operators: `allow_origin` must list the panel and Memba origins
-  exactly, and `keycloak_issuer` must be set for the panel. See
-  `docs/authentication.md`.
+  used to accept a Clerk session with the Clerk `admin` role. It now accepts,
+  in both modes, only a Keycloak token issued to `gnomonitoring-panel` itself
+  (`azp`; in `keycloak` mode any allowed client used to pass) with the `admin`
+  role on that client. Without `keycloak_issuer`, `/admin/*` answers 503. An
+  explicitly empty `keycloak_allowed_clients` stops startup instead of
+  accepting every client of the realm (absent still means
+  `["gnomonitoring-panel"]`, now in both modes). `dev_mode` refuses to start
+  when `keycloak_issuer` or `clerk_secret_key` is set, or `auth_provider` is
+  `keycloak`. `POST /admin/config/reload` now runs the same checks and refuses
+  to change auth keys (restart instead); before, a reload left
+  `keycloak_allowed_clients` unset and could turn `dev_mode` on. With exactly
+  one `allow_origin`, that origin was sent back whatever the request `Origin`;
+  now `Access-Control-Allow-Origin` is sent only when the request `Origin`
+  equals a configured origin (`"*"` only with `dev_mode`), and every response
+  carries `Vary: Origin`. A trailing `/` in `allow_origin` is dropped.
+  Operators: `allow_origin` must list the panel and Memba origins exactly,
+  `keycloak_issuer` must be set for the panel, and `keycloak_allowed_clients`
+  must not be `[]`. See `docs/authentication.md`.
 
 - **Go 1.26.12 and golang.org/x/net v0.64.0** — move every Go pin (backend
   and block_exporter `toolchain`, Dockerfiles, rehearsal images, workflows,

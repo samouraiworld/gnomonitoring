@@ -17,7 +17,7 @@ backend_port: "8989"
 metrics_port: 8888
 dev_mode: true
 allow_origin: "http://localhost:3000"
-clerk_secret_key: "test_key"
+clerk_secret_key: "" # dev_mode refuses a Clerk key
 token_telegram_validator: ""
 token_telegram_govdao: ""
 
