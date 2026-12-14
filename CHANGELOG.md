@@ -484,6 +484,15 @@ Entries are ordered newest-first within each section.
 
 ### Fixed
 
+- **Realm usage admin caller test no longer depends on the date** —
+  `GET /admin/realms/callers` builds its realm usage handler per request,
+  so `TestRealmUsageAPI_AdminCallers` could not pin its clock and read the
+  real one: the seeded rows of 2026-12-10 and 2026-12-11 fell out of the
+  24h window the next day, and would leave the 7d window a week later. Every
+  realm usage handler now starts from one package clock, `realmUsageNow`
+  (still `time.Now` in production), which the test pins to its fixed
+  request time. No change to the route, its access control or its answer.
+
 - **The realtime loop fetches each block once** — after each pass the loop
   kept the last processed height as its start, so the next pass fetched and
   saved the head block again: about two `block` RPC calls per block (~35 per
