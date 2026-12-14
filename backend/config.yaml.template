@@ -58,7 +58,7 @@ keycloak_clerk_fallback: true
 # multiple clients, so without this every present and future client in the
 # realm could authenticate here. Defaults to ["gnomonitoring-panel"] when
 # absent; keep it that way unless another client's Keycloak use has been
-# reviewed. An empty list stops startup.
+# reviewed. [] also means that default; a list of blank entries stops startup.
 keycloak_allowed_clients:
   - "gnomonitoring-panel"
 

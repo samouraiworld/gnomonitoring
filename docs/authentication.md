@@ -13,7 +13,7 @@ accepts Keycloak tokens only, in **both** modes: a token issued to the
 `gnomonitoring-panel` client itself (`azp`, with no `aud` fallback), carrying
 the `admin` role on that client. A Clerk token on `/admin/*` gets `401`, even with
 the Clerk admin role and even with the Clerk fallback on. So `keycloak_issuer`
-is needed in both modes for the admin panel to work; without it `/admin/*`
+(https; http only for a loopback host) is needed in both modes for the admin panel to work; without it `/admin/*`
 answers `503` and startup logs a warning.
 
 Both paths ship in the binary. Switching provider — in either direction — is a
@@ -66,7 +66,7 @@ that compatibility. See the [release handoff](monitoring-release-handoff.md).
 ```yaml
 auth_provider: "keycloak"                                       # or "clerk"
 keycloak_issuer: "https://auth.kodera.io/realms/samourai-app"   # required in keycloak mode; /admin/* needs it in both
-keycloak_allowed_clients: ["gnomonitoring-panel"]               # audience boundary, never empty; see below
+keycloak_allowed_clients: ["gnomonitoring-panel"]               # audience boundary; see below
 keycloak_clerk_fallback: true                                   # default true; see below
 clerk_secret_key: "sk_live_..."                                 # still needed while the fallback is on
 ```
@@ -129,9 +129,10 @@ for a token carrying no `azp` — Keycloak access tokens normally have
 `aud: "account"`, which is why go-oidc's own single-audience check is disabled
 in favour of this one.
 
-It defaults to `["gnomonitoring-panel"]` when the key is absent, in both modes.
-An explicitly empty list (`[]`, or only blank entries) stops startup: it used to
-accept every client in the realm. `/admin/*` is stricter than the list: it
+It defaults to `["gnomonitoring-panel"]` when the key is absent or `[]`, in both
+modes: an empty list used to accept every client in the realm. (`[]` is not an
+error because earlier versions wrote it back into `config.yaml` on every admin
+chain change.) A list holding only blank entries stops startup. `/admin/*` is stricter than the list: it
 requires `azp == gnomonitoring-panel`, so a token obtained by any other client
 (for example `memba-web`) gets `401` there even when the list allows that client
 and its user holds the panel `admin` role. A token obtained by another client

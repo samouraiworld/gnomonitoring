@@ -1347,7 +1347,7 @@ func EnableCORS(w http.ResponseWriter, r ...*http.Request) {
 // allowedOrigin returns the Access-Control-Allow-Origin value for a request
 // Origin, or "" when none must be sent.
 func allowedOrigin(origin string) string {
-	for _, ao := range internal.Config.AllowedOrigins {
+	for _, ao := range internal.AllowedOriginsSnapshot() {
 		if ao == "*" {
 			return "*"
 		}

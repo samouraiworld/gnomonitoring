@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -127,7 +128,7 @@ type config struct {
 	// KeycloakAllowedClients names the realm clients whose tokens this backend
 	// accepts (checked against the token's azp). The realm is shared with other
 	// apps; without this any client in the realm could authenticate here.
-	// Absent: ["gnomonitoring-panel"]. An explicitly empty list stops startup.
+	// Absent or []: ["gnomonitoring-panel"]. Only blank entries: startup stops.
 	KeycloakAllowedClients []string                `yaml:"keycloak_allowed_clients"`
 	DevMode                bool                    `yaml:"dev_mode"`
 	TokenTelegramValidator string                  `yaml:"token_telegram_validator"`
@@ -206,11 +207,21 @@ func validateAuthConfig(c *config) error {
 	if c.AuthProvider == AuthProviderKeycloak && c.KeycloakIssuer == "" {
 		return fmt.Errorf("keycloak_issuer is required when auth_provider is %q", AuthProviderKeycloak)
 	}
+	if c.KeycloakIssuer != "" {
+		if err := validateIssuerURL(c.KeycloakIssuer); err != nil {
+			return err
+		}
+	}
 
 	// /admin/* checks keycloak_allowed_clients in every auth_provider mode.
-	// Absent: only this backend's own panel client. Present but empty: an
-	// error, never "accept every client of the realm".
-	if c.KeycloakAllowedClients == nil {
+	// Absent or [] means only this backend's own panel client, never "accept
+	// every client of the realm". [] is treated as absent because earlier
+	// versions wrote it back into config.yaml (WriteConfig) whenever the list
+	// was unset; refusing it would stop those deployments from restarting.
+	if len(c.KeycloakAllowedClients) == 0 {
+		if c.KeycloakAllowedClients != nil {
+			log.Printf("Config warning: keycloak_allowed_clients is [], using the default %q", defaultKeycloakAllowedClients)
+		}
 		c.KeycloakAllowedClients = slices.Clone(defaultKeycloakAllowedClients)
 	}
 	clients := make([]string, 0, len(c.KeycloakAllowedClients))
@@ -220,8 +231,8 @@ func validateAuthConfig(c *config) error {
 		}
 	}
 	if len(clients) == 0 {
-		return fmt.Errorf("keycloak_allowed_clients is empty: list the realm clients whose tokens "+
-			"are accepted, e.g. %q, or remove the key to use that default", defaultKeycloakAllowedClients)
+		return fmt.Errorf("keycloak_allowed_clients holds only blank entries: list the realm clients "+
+			"whose tokens are accepted, e.g. %q, or remove the key to use that default", defaultKeycloakAllowedClients)
 	}
 	c.KeycloakAllowedClients = clients
 
@@ -232,6 +243,35 @@ func validateAuthConfig(c *config) error {
 		c.KeycloakClerkFallback = &enabled
 	}
 	return nil
+}
+
+// validateIssuerURL requires an https issuer: the signing keys are fetched from
+// it, so over plain http anyone on the path could serve their own keys and mint
+// admin tokens. http is accepted for a loopback host only (local Keycloak).
+func validateIssuerURL(issuer string) error {
+	u, err := url.Parse(issuer)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("keycloak_issuer %q is not a URL", issuer)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if host == "localhost" || net.ParseIP(host).IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("keycloak_issuer %q must be an https URL (http only for a loopback host)", issuer)
+}
+
+// AllowedOriginsSnapshot returns the configured CORS origins. It reads under
+// ConfigMu because ReloadConfig replaces Config while requests are served; the
+// slice itself is never modified after it is built.
+func AllowedOriginsSnapshot() []string {
+	ConfigMu.Lock()
+	defer ConfigMu.Unlock()
+	return Config.AllowedOrigins
 }
 
 // parseAllowedOrigins splits allow_origin (comma-separated) into exact origins.

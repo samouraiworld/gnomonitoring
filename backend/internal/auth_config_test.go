@@ -126,8 +126,10 @@ func validateYAML(t *testing.T, body string) (config, error) {
 }
 
 // An empty keycloak_allowed_clients used to accept every client of the shared
-// realm. Startup must now refuse it, in both modes, however it is written.
-func TestValidateAuthConfig_RefusesEmptyAllowedClients(t *testing.T) {
+// realm. [] now means the panel default (earlier versions wrote [] back into
+// config.yaml, so refusing it would stop those deployments from restarting);
+// a list of blank entries stops startup.
+func TestValidateAuthConfig_EmptyAllowedClients(t *testing.T) {
 	for name, body := range map[string]string{
 		"keycloak, flow []": `
 auth_provider: "keycloak"
@@ -138,18 +140,25 @@ keycloak_allowed_clients: []
 auth_provider: "clerk"
 keycloak_allowed_clients: []
 `,
-		"keycloak, blank entry": `
-auth_provider: "keycloak"
-keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
-keycloak_allowed_clients: ["  "]
+		"clerk, null": `
+auth_provider: "clerk"
+keycloak_allowed_clients:
 `,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := validateYAML(t, body)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "keycloak_allowed_clients is empty")
+			c, err := validateYAML(t, body)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"gnomonitoring-panel"}, c.KeycloakAllowedClients)
 		})
 	}
+
+	_, err := validateYAML(t, `
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_allowed_clients: ["  ", ""]
+`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "only blank entries")
 }
 
 func TestValidateAuthConfig_AllowedClientsTrimmed(t *testing.T) {
@@ -274,8 +283,12 @@ func TestReloadConfig(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "restart")
 	})
-	t.Run("empty allowed clients is refused", func(t *testing.T) {
-		require.Error(t, reloadFrom(t, reloadBase+"keycloak_allowed_clients: []\n"+authTestChains))
+	t.Run("[] is the default, so it is not a change", func(t *testing.T) {
+		require.NoError(t, reloadFrom(t, reloadBase+"keycloak_allowed_clients: []\n"+authTestChains))
+		assert.Equal(t, []string{"gnomonitoring-panel"}, Config.KeycloakAllowedClients)
+	})
+	t.Run("blank allowed clients is refused", func(t *testing.T) {
+		require.Error(t, reloadFrom(t, reloadBase+`keycloak_allowed_clients: [""]`+"\n"+authTestChains))
 	})
 	t.Run("wildcard origin is refused", func(t *testing.T) {
 		require.Error(t, reloadFrom(t, `
@@ -294,6 +307,43 @@ func TestReloadThenWriteConfig_RestartsCleanly(t *testing.T) {
 	require.NoError(t, reloadFrom(t, reloadBase+authTestChains))
 	require.NoError(t, WriteConfig())
 
+	data, err := os.ReadFile("config.yaml")
+	require.NoError(t, err)
+	var c config
+	require.NoError(t, yaml.Unmarshal(data, &c))
+	require.NoError(t, validateAuthConfig(&c))
+	assert.Equal(t, []string{"gnomonitoring-panel"}, c.KeycloakAllowedClients)
+}
+
+func TestValidateAuthConfig_IssuerMustBeHTTPS(t *testing.T) {
+	for issuer, ok := range map[string]bool{
+		"https://auth.samourai.app/realms/gno-world": true,
+		"http://localhost:8080/realms/dev":           true,
+		"http://127.0.0.1:8080/realms/dev":           true,
+		"http://[::1]:8080/realms/dev":               true,
+		"http://auth.samourai.app/realms/gno-world":  false,
+		"ftp://auth.samourai.app/realms/gno-world":   false,
+		"auth.samourai.app/realms/gno-world":         false,
+	} {
+		t.Run(issuer, func(t *testing.T) {
+			c := config{AuthProvider: AuthProviderClerk, KeycloakIssuer: issuer}
+			err := validateAuthConfig(&c)
+			assert.Equal(t, ok, err == nil, "err = %v", err)
+		})
+	}
+}
+
+// A config file that an earlier version rewrote with keycloak_allowed_clients:
+// [] (clerk mode) must still start, and be written back with the default.
+func TestLoadConfig_LegacyEmptyAllowedClientsRoundTrip(t *testing.T) {
+	loadConfigFrom(t, `
+backend_port: "8989"
+auth_provider: "clerk"
+keycloak_allowed_clients: []
+`+authTestChains)
+	assert.Equal(t, []string{"gnomonitoring-panel"}, Config.KeycloakAllowedClients)
+
+	require.NoError(t, WriteConfig())
 	data, err := os.ReadFile("config.yaml")
 	require.NoError(t, err)
 	var c config

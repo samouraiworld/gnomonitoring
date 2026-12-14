@@ -14,10 +14,11 @@ Entries are ordered newest-first within each section.
   used to accept a Clerk session with the Clerk `admin` role. It now accepts,
   in both modes, only a Keycloak token issued to `gnomonitoring-panel` itself
   (`azp`; in `keycloak` mode any allowed client used to pass) with the `admin`
-  role on that client. Without `keycloak_issuer`, `/admin/*` answers 503. An
-  explicitly empty `keycloak_allowed_clients` stops startup instead of
-  accepting every client of the realm (absent still means
-  `["gnomonitoring-panel"]`, now in both modes). `dev_mode` refuses to start
+  role on that client. Without `keycloak_issuer`, `/admin/*` answers 503;
+  `keycloak_issuer` must be https (http only for a loopback host). An
+  empty `keycloak_allowed_clients` (`[]`) now means `["gnomonitoring-panel"]`
+  instead of every client of the realm, like an absent key, in both modes; a
+  list of blank entries stops startup. `dev_mode` refuses to start
   when `keycloak_issuer` or `clerk_secret_key` is set, or `auth_provider` is
   `keycloak`. `POST /admin/config/reload` now runs the same checks and refuses
   to change auth keys (restart instead); before, a reload left
@@ -27,8 +28,8 @@ Entries are ordered newest-first within each section.
   equals a configured origin (`"*"` only with `dev_mode`), and every response
   carries `Vary: Origin`. A trailing `/` in `allow_origin` is dropped.
   Operators: `allow_origin` must list the panel and Memba origins exactly,
-  `keycloak_issuer` must be set for the panel, and `keycloak_allowed_clients`
-  must not be `[]`. See `docs/authentication.md`.
+  `keycloak_issuer` must be set (https) for the panel. See
+  `docs/authentication.md`.
 
 - **Go 1.26.12 and golang.org/x/net v0.64.0** — move every Go pin (backend
   and block_exporter `toolchain`, Dockerfiles, rehearsal images, workflows,
