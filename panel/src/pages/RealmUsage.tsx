@@ -3,11 +3,13 @@ import { useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
 import { formatCompact, formatUgnot, formatBytesDelta, formatRate, formatUtc, truncateAddr, copyToClipboard } from '../lib/format'
-import { coverageNotes, buildTrend } from '../lib/realmUsage'
+import { useToast } from '../hooks/useToast'
+import { coverageNotes, buildTrend, realmUsageFlagKey, realmUsageFlagOn } from '../lib/realmUsage'
 import RealmCoverage from '../components/RealmCoverage'
 import RealmTrend from '../components/RealmTrend'
 import HeaderTip from '../components/HeaderTip'
-import type { ChainInfo } from '../types/api'
+import { ConfirmModal } from '../components/ConfirmModal'
+import type { ApiStatus, ChainInfo } from '../types/api'
 import {
   REALM_PERIODS,
   REALM_SORTS,
@@ -119,6 +121,52 @@ export default function RealmUsage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Per-chain collection flag, stored in the admin config like the Reports
+  // toggle. null until read; the switch stays hidden until then.
+  const [flags, setFlags] = useState<Record<string, string> | null>(null)
+  const [flagsError, setFlagsError] = useState<string | null>(null)
+  const [confirmFlag, setConfirmFlag] = useState(false)
+  const [toggling, setToggling] = useState(false)
+  // Bumped after a flag change, so the data below is read again.
+  const [revision, setRevision] = useState(0)
+  const toast = useToast()
+
+  const fetchFlags = useCallback(() => {
+    api.get<Record<string, string>>('/admin/config/thresholds')
+      .then(data => {
+        setFlags(data)
+        setFlagsError(null)
+      })
+      .catch(err => setFlagsError(errorText(err)))
+  }, [])
+
+  useEffect(() => {
+    fetchFlags()
+  }, [fetchFlags])
+
+  const usageOn = flags && chain ? realmUsageFlagOn(flags[realmUsageFlagKey(chain)]) : null
+
+  const handleToggle = async () => {
+    if (!chain || usageOn == null) return
+    const next = !usageOn
+    setToggling(true)
+    try {
+      await api.put<ApiStatus>('/admin/config/thresholds', { [realmUsageFlagKey(chain)]: next ? 'true' : 'false' })
+      toast.success(
+        next
+          ? `Realm usage on for ${chain}: counting starts at the next block`
+          : `Realm usage off for ${chain}: stored data is kept`,
+      )
+      setConfirmFlag(false)
+      fetchFlags()
+      setRevision(r => r + 1)
+    } catch (err) {
+      toast.error(errorText(err))
+    } finally {
+      setToggling(false)
+    }
+  }
+
   return (
     <>
       <div className="page-header flex-between">
@@ -155,16 +203,53 @@ export default function RealmUsage() {
               ← All realms
             </button>
           )}
+          {chain && (
+            <div className="flex-gap" style={{ marginLeft: 'auto' }}>
+              <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Collection</span>
+              {usageOn == null ? (
+                <span className="badge badge-muted" title={flagsError ?? undefined}>
+                  {flagsError ? 'state not read' : '…'}
+                </span>
+              ) : (
+                <>
+                  <span className={`badge ${usageOn ? 'badge-ok' : 'badge-muted'}`}>{usageOn ? 'On' : 'Off'}</span>
+                  <button
+                    className={`btn ${usageOn ? 'btn-secondary' : 'btn-primary'}`}
+                    onClick={() => setConfirmFlag(true)}
+                    disabled={toggling}
+                  >
+                    {usageOn ? 'Turn off' : 'Turn on'} for {chain}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </div>
+
+      {confirmFlag && chain && usageOn != null && (
+        <ConfirmModal
+          title={usageOn ? `Turn realm usage off for ${chain}?` : `Turn realm usage on for ${chain}?`}
+          message={
+            usageOn
+              ? 'Counting stops at the next block. The data already stored is kept and stays readable. If you turn it on again later, the blocks in between are never counted: the figures will have a gap.'
+              : 'Counting starts from the current block height. Earlier blocks are not imported: there are no figures before now.'
+          }
+          confirmLabel={usageOn ? 'Turn off' : 'Turn on'}
+          variant={usageOn ? 'danger' : 'warning'}
+          onConfirm={handleToggle}
+          onCancel={() => setConfirmFlag(false)}
+          loading={toggling}
+        />
+      )}
 
       {!chain ? (
         <div className="card"><Empty title="No chain configured" /></div>
       ) : realm ? (
-        <RealmDetail key={`${chain}|${realm}`} chain={chain} period={period} realm={realm} />
+        <RealmDetail key={`${chain}|${realm}|${revision}`} chain={chain} period={period} realm={realm} />
       ) : (
         <Overview
-          key={chain}
+          key={`${chain}|${revision}`}
           chain={chain}
           period={period}
           sort={sort}

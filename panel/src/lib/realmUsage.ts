@@ -1,6 +1,20 @@
 import { formatUtc } from './format'
 import type { RealmCoverage, RealmDetailResponse, RealmPoint } from '../types/realmUsage'
 
+/** Admin config key of the per-chain realm usage flag; a missing key means off. */
+export function realmUsageFlagKey(chain: string): string {
+  return `realm_usage_enabled.${chain}`
+}
+
+// The values Go's strconv.ParseBool reads as true: the backend parses the
+// flag with it, so the panel must agree on what "on" means.
+const TRUE_VALUES = new Set(['1', 't', 'T', 'TRUE', 'true', 'True'])
+
+/** Whether a stored flag value turns realm usage on, as the backend reads it. */
+export function realmUsageFlagOn(value: string | undefined): boolean {
+  return value != null && TRUE_VALUES.has(value.trim())
+}
+
 export interface CoverageNote {
   level: 'off' | 'warn' | 'info'
   text: string
@@ -20,7 +34,7 @@ export function coverageNotes(
   if (!c.enabled && !c.first_enabled_at) {
     notes.push({
       level: 'off',
-      text: `Realm usage is not collected for ${chain}. Nothing is counted until the admin config key realm_usage_enabled.${chain} is set to true, and only from that height on (no history import).`,
+      text: `Realm usage is not collected for ${chain}. Turn it on with the "Collection" switch above (admin config key ${realmUsageFlagKey(chain)}): counting starts from the current height, with no history import.`,
     })
     return notes
   }

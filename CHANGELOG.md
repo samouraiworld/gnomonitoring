@@ -187,6 +187,14 @@ Entries are ordered newest-first within each section.
 
 ### Added
 
+- **Realm usage on/off switch in the panel** — the `Realm Usage` page shows
+  whether realm usage is collected for the selected chain and turns it on
+  or off by writing `realm_usage_enabled.<chain_id>` through
+  `PUT /admin/config/thresholds`, the route the Reports toggle uses. A
+  confirmation states the effect first: on, counting starts from the
+  current height with no history import; off, the stored data is kept and
+  turning it on again leaves a gap. No backend change.
+
 - **Realm usage panel page** — new admin panel page `Realm Usage`
   (`/realms`) over the realm usage API: chain and period selectors (`24h`,
   `7d`, `30d`), summary tiles (transactions, gas, fees, storage growth,
