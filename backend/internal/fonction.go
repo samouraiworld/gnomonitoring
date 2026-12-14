@@ -794,7 +794,23 @@ func SendLatencyValidator(chainID, addr string, data AlertData, db *gorm.DB) err
 	return nil
 }
 
+// SendInfoValidator sends a chain-wide alert to every validator webhook of
+// chainID (or of all chains) and to the validator Telegram chats following
+// chainID. It tags nobody; see SendChainAlertWithMentions.
 func SendInfoValidator(chainID string, data AlertData, db *gorm.DB) error {
+	return sendChainAlert(chainID, data, false, db)
+}
+
+// SendChainAlertWithMentions is SendInfoValidator for the alerts that say the
+// chain itself stops (a scheduled GovDAO halt, a stalled chain): each Discord
+// or Slack webhook also tags its owner's contacts for the validators that run
+// on chainID (chainMentionsForAlert), the way SendAllValidatorAlerts tags the
+// contacts of one validator. Telegram carries no mentions.
+func SendChainAlertWithMentions(chainID string, data AlertData, db *gorm.DB) error {
+	return sendChainAlert(chainID, data, true, db)
+}
+
+func sendChainAlert(chainID string, data AlertData, withMentions bool, db *gorm.DB) error {
 	type Webhook struct {
 		UserID  string
 		URL     string
@@ -810,15 +826,26 @@ func SendInfoValidator(chainID string, data AlertData, db *gorm.DB) error {
 		return fmt.Errorf("failed to fetch webhooks: %w", err)
 	}
 	for _, wh := range webhooks {
+		whData := data
+		if withMentions {
+			mentions, err := chainMentionsForAlert(db, string(data.Level), wh.Type, wh.UserID, wh.ID, chainID)
+			if err != nil {
+				// One webhook's lookup failure must not cost every other
+				// subscriber the alert: send this one untagged.
+				log.Printf("❌ Failed to fetch mentions for webhook %d: %v", wh.ID, err)
+				mentions = nil
+			}
+			whData.Mentions = mentions
+		}
 		switch wh.Type {
 		case "discord":
-			content, embed := RenderAlertDiscordEmbed(data)
-			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(data.Mentions), embed, wh.URL); err != nil {
+			content, embed := RenderAlertDiscordEmbed(whData)
+			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(whData.Mentions), embed, wh.URL); err != nil {
 				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
 				continue
 			}
 		case "slack":
-			blocks := RenderAlertSlackBlocks(data)
+			blocks := RenderAlertSlackBlocks(whData)
 			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
 				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
 				continue

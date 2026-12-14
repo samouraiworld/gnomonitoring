@@ -608,16 +608,18 @@ func formatHaltPlain(n *haltNotice) string {
 	return b.String()
 }
 
-// sendValidatorAlert is internal.SendInfoValidator, replaced in tests.
-var sendValidatorAlert = internal.SendInfoValidator
+// sendValidatorAlert is internal.SendChainAlertWithMentions, replaced in tests.
+var sendValidatorAlert = internal.SendChainAlertWithMentions
 
 // sendHaltNotice dispatches n to the validator alert subscribers of chainID,
 // like the "Blockchain stuck" alert: every validator webhook of that chain
 // (or of all chains), and the validator Telegram chats following that chain.
-// The GovDAO channels already get the proposal that sets the halt.
+// WARNING and CRITICAL notices tag each webhook owner's contacts for the
+// validators running on chainID. The GovDAO channels already get the
+// proposal that sets the halt.
 func sendHaltNotice(db *gorm.DB, chainID string, n *haltNotice) {
 	if err := sendValidatorAlert(chainID, n.alert(chainID), db); err != nil {
-		log.Printf("[halt][%s] SendInfoValidator error: %v", chainID, err)
+		log.Printf("[halt][%s] SendChainAlertWithMentions error: %v", chainID, err)
 	}
 }
 

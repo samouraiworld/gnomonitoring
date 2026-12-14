@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -410,6 +411,32 @@ func TestSendHaltNoticeUsesValidatorChannel(t *testing.T) {
 	assert.Equal(t, "gnoland-1", calls[0].data.ChainID)
 	assert.Equal(t, "Chain halted at height 62 as scheduled", calls[0].data.Title)
 	assert.Equal(t, internal.AlertCritical, calls[0].data.Level)
+}
+
+// TestHaltNoticeMentionGate checks every halt notice goes out through the
+// path that tags the contacts of the chain's validators, and that only the
+// WARNING and CRITICAL notices pass the mention gate: a cancelled (INFO) or
+// resumed (RESOLVED) halt tags nobody.
+func TestHaltNoticeMentionGate(t *testing.T) {
+	assert.Equal(t, reflect.ValueOf(internal.SendChainAlertWithMentions).Pointer(),
+		reflect.ValueOf(sendValidatorAlert).Pointer(),
+		"halt notices must tag the contacts of the chain's validators")
+
+	obs := haltObservation{LatestHeight: 50, Age: time.Minute}
+	want := map[haltNoticeKind]internal.AlertLevel{
+		haltNoticeScheduled:      internal.AlertWarning,
+		haltNoticeMoved:          internal.AlertWarning,
+		haltNoticeVersionChanged: internal.AlertWarning,
+		haltNoticeReminder:       internal.AlertWarning,
+		haltNoticeFinalReminder:  internal.AlertWarning,
+		haltNoticeReached:        internal.AlertCritical,
+		haltNoticeCancelled:      internal.AlertInfo,
+		haltNoticeResumed:        internal.AlertResolved,
+	}
+	for kind, level := range want {
+		n := &haltNotice{Kind: kind, Height: 62, PrevHeight: 60, Version: "v1.9.0", Obs: obs}
+		assert.Equal(t, level, n.alert("gnoland-1").Level, "notice kind %d", kind)
+	}
 }
 
 // sentHalt records the notices checkChainHalt dispatched.

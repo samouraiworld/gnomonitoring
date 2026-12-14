@@ -91,6 +91,9 @@ var regressionSince = make(map[string]time.Time)         // per-chain: when the 
 var lastProgressHeight = make(map[string]int64)
 var heightMutex sync.RWMutex
 
+// sendStuckAlert dispatches the "Blockchain stuck" alert; replaced in tests.
+var sendStuckAlert = internal.SendChainAlertWithMentions
+
 // alertSent[chainID][addr] = bool
 var alertSent = make(map[string]map[string]bool)
 var alertMutex sync.RWMutex
@@ -321,8 +324,10 @@ func CollectParticipation(ctx context.Context, db *gorm.DB, chainID string, clie
 							{Name: "elapsed", Value: elapsed.String() + " ago"},
 						},
 					}
-					if err := internal.SendInfoValidator(chainID, data, db); err != nil {
-						log.Printf("[monitor][%s] SendInfoValidator error: %v", chainID, err)
+					// Tags the webhook owners' contacts for the validators
+					// running on this chain.
+					if err := sendStuckAlert(chainID, data, db); err != nil {
+						log.Printf("[monitor][%s] SendChainAlertWithMentions error: %v", chainID, err)
 					}
 					if err := database.InsertAlertlog(db, chainID, "all", "all", "CRITICAL", latest, latest, false, time.Now(), msg); err != nil {
 						log.Printf("[monitor][%s] InsertAlertlog error: %v", chainID, err)
