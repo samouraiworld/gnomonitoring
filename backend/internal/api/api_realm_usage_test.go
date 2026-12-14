@@ -29,6 +29,17 @@ const (
 // ruNow is the request time of these tests.
 var ruNow = time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 
+// ruPinClock makes every realmUsageAPI built during the test answer at
+// ruNow, including the one the admin caller route builds per request.
+// It writes a package variable: a test that calls it must not run in
+// parallel with another test of this package.
+func ruPinClock(t *testing.T) {
+	t.Helper()
+	prev := realmUsageNow
+	realmUsageNow = func() time.Time { return ruNow }
+	t.Cleanup(func() { realmUsageNow = prev })
+}
+
 // ruAddresses are every address the seed writes: none may appear in a
 // public answer (decision D3).
 var ruAddresses = []string{"g1alicecaller", "g1bobcaller", "g1creatoraddr", "g1zedcaller"}
@@ -352,6 +363,7 @@ func TestRealmUsageAPI_PublicRegistration(t *testing.T) {
 // without a token and for a non-admin, answered for an admin.
 func TestRealmUsageAPI_AdminCallers(t *testing.T) {
 	realmUsageTestChains(t)
+	ruPinClock(t)
 	db := testoutils.NewTestDB(t)
 	seedRealmUsageAPI(t, db)
 	realm := kctest.NewRealm(t)
