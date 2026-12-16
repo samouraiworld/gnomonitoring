@@ -125,10 +125,12 @@ See the current [Keycloak infrastructure repository](https://github.com/samourai
 `samourai-app` is shared by multiple clients, and a token signed by the realm is
 valid whichever client obtained it. `keycloak_allowed_clients` is the audience
 boundary: the verifier checks the token's `azp` claim (Keycloak sets it to the
-client that obtained the token) against this list, falling back to `aud` only
-for a token carrying no `azp` — Keycloak access tokens normally have
-`aud: "account"`, which is why go-oidc's own single-audience check is disabled
-in favour of this one.
+client that obtained the token, on every access token) against this list. A
+token without `azp` is refused: `aud` names the services a token is meant for,
+not the client that obtained it, so it never stands in for `azp`. Keycloak
+access tokens normally have `aud: "account"`, which is why go-oidc's own
+single-audience check is disabled; `aud` is checked only against
+`keycloak_audience`, below.
 
 It defaults to `["gnomonitoring-panel"]` when the key is absent or `[]`, in both
 modes: an empty list used to accept every client in the realm. (`[]` is not an
@@ -154,10 +156,11 @@ these checks:
   (`typ: ID`) of the panel is signed by the same realm key and carries the same
   `azp` and roles, so without this check it would pass as an access token. A
   token with no `typ` is refused.
-- **Asymmetric signatures only.** The verifier accepts RS, ES and PS
-  algorithms and EdDSA, whatever the discovery document lists. A token whose
-  header names `none` or an HMAC algorithm (`HS256`, ...) is refused before any
-  key lookup.
+- **Asymmetric signatures only.** go-oidc accepts the algorithms the issuer's
+  discovery document lists, minus every one that is not asymmetric (RS, ES, PS,
+  EdDSA). A token whose header names `none` or an HMAC algorithm (`HS256`, ...)
+  is refused before any key lookup, even though a Keycloak realm lists HMAC
+  algorithms.
 - **Validity window.** `exp` must be in the future and `nbf`, when present, in
   the past (go-oidc allows 5 minutes of clock skew on `nbf`).
 - **Audience, when configured.** With `keycloak_audience` set (for example
@@ -166,7 +169,8 @@ these checks:
   `gnomonitoring-panel` (included custom audience `gnomonitoring-api`, access
   token only), check that a fresh panel token carries it, then set the key and
   restart. Set the key before the mapper exists and every Keycloak token gets
-  `401`. Empty, `aud` is not checked and startup logs a warning while
+  `401`. The audience applies to every client in `keycloak_allowed_clients`:
+  each one needs the same mapper. Empty, `aud` is not checked and startup logs a warning while
   `keycloak_issuer` is set; `azp` is then the only client boundary.
 
 ## ⚠️ Realm prerequisite: `clerk_user_id` must not be user-writable
@@ -292,10 +296,17 @@ exact production `config.yaml`:
 docker run --rm -v /path/to/config.yaml:/app/config.yaml:ro <image> -check-config
 ```
 
-`-check-config` runs the startup checks only, opens no database and makes no
-network request, and exits `0` when the server would start, `1` with the reason
-otherwise. Read its `Allowed CORS origins` line too: it must list the panel and
-memba origins.
+`-check-config` runs the configuration checks of startup only, and exits `0`
+when they pass, `1` with the reason otherwise. It opens no database and makes
+no network request, so it proves neither that the database is reachable nor
+that the issuer serves its keys, nor that `keycloak_audience` matches what the
+realm puts in tokens. Read its `Allowed CORS origins` line too: it must list
+the panel and memba origins.
+
+Pass flags only after the image name, as above. The image's entrypoint is
+`./server`, so a compose `command:` that starts with `./server` makes it a
+positional argument, and every flag after it is ignored: `-check-config` would
+then start the full server.
 
 ## Rollback
 

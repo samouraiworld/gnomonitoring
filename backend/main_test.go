@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,7 @@ func TestCheckConfig(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body     string
 		wantExit int
+		wantOut  string
 	}{
 		"valid production shape": {`
 backend_port: "8989"
@@ -49,20 +51,28 @@ keycloak_audience: "gnomonitoring-api"
 database:
   host: "127.0.0.1"
   port: 1
-` + checkConfigChains, 0},
+` + checkConfigChains, 0, "config.yaml is valid"},
 		"wildcard origin outside dev_mode": {`
 backend_port: "8989"
 allow_origin: "*"
-` + checkConfigChains, 1},
+` + checkConfigChains, 1, "Config error: allow_origin"},
 		"dev_mode next to a Clerk secret": {`
 backend_port: "8989"
 dev_mode: true
 clerk_secret_key: "sk_test...."
-` + checkConfigChains, 1},
+` + checkConfigChains, 1, "Config error: dev_mode"},
 		"http issuer": {`
 backend_port: "8989"
 keycloak_issuer: "http://auth.samourai.app/realms/gno-world"
-` + checkConfigChains, 1},
+` + checkConfigChains, 1, "Config error: keycloak_issuer"},
+		"default_chain with no enabled chain": {`
+backend_port: "8989"
+default_chain: "test12"
+chains:
+  test12:
+    rpc_endpoint: "https://rpc.test12.testnets.gno.land"
+    enabled: false
+`, 1, "Config error: default_chain"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -79,8 +89,10 @@ keycloak_issuer: "http://auth.samourai.app/realms/gno-world"
 			} else if err != nil {
 				t.Fatalf("run helper: %v", err)
 			}
-			if exit != tc.wantExit {
-				t.Fatalf("exit = %d, want %d; output:\n%s", exit, tc.wantExit, out)
+			// The output check also tells a refused config from a helper
+			// process that failed on its own (t.Fatal exits 1 too).
+			if exit != tc.wantExit || !strings.Contains(string(out), tc.wantOut) {
+				t.Fatalf("exit = %d, want %d with %q in the output:\n%s", exit, tc.wantExit, tc.wantOut, out)
 			}
 		})
 	}

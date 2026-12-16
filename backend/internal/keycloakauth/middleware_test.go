@@ -173,10 +173,10 @@ func TestVerifyToken_EnforcesClientAllowlist(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects a token whose only audience is account", func(t *testing.T) {
+	t.Run("rejects a token with no azp", func(t *testing.T) {
 		raw := realm.Token(t, "kc-sub-1", map[string]any{"azp": ""})
 		if _, err := v.VerifyToken(context.Background(), raw); err == nil {
-			t.Error("VerifyToken() accepted a token with no azp and aud=account, want it rejected")
+			t.Error("VerifyToken() accepted a token with no azp, want it rejected")
 		}
 	})
 
@@ -201,11 +201,10 @@ func TestVerifyToken_EnforcesClientAllowlist(t *testing.T) {
 		}
 	})
 
-	t.Run("aud is honoured when a token carries no azp", func(t *testing.T) {
-		audOnly := newVerifier(t, realm, "gnolove-web")
-		raw := realm.Token(t, "kc-sub-1", map[string]any{"azp": "", "aud": []string{"account", "gnolove-web"}})
-		if _, err := audOnly.VerifyToken(context.Background(), raw); err != nil {
-			t.Errorf("VerifyToken() = %v, want nil when aud names an allowed client", err)
+	t.Run("aud never stands in for a missing azp", func(t *testing.T) {
+		raw := realm.Token(t, "kc-sub-1", map[string]any{"azp": nil, "aud": []string{"account", keycloakauth.PanelClientID}})
+		if _, err := v.VerifyToken(context.Background(), raw); err == nil {
+			t.Error("VerifyToken() accepted a token with no azp whose aud names the panel, want it rejected")
 		}
 	})
 }

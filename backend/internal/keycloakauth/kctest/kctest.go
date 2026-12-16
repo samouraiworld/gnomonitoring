@@ -71,11 +71,13 @@ func NewRealm(t *testing.T) *Realm {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                                srv.URL,
-			"authorization_endpoint":                srv.URL + "/protocol/openid-connect/auth",
-			"token_endpoint":                        srv.URL + "/protocol/openid-connect/token",
-			"jwks_uri":                              srv.URL + "/protocol/openid-connect/certs",
-			"id_token_signing_alg_values_supported": []string{string(jose.RS256)},
+			"issuer":                 srv.URL,
+			"authorization_endpoint": srv.URL + "/protocol/openid-connect/auth",
+			"token_endpoint":         srv.URL + "/protocol/openid-connect/token",
+			"jwks_uri":               srv.URL + "/protocol/openid-connect/certs",
+			// A real Keycloak realm lists HMAC algorithms too; listing them
+			// (and "none") proves the verifier refuses them anyway.
+			"id_token_signing_alg_values_supported": []string{string(jose.RS256), string(jose.HS256), string(jose.HS512), "none"},
 		})
 	})
 

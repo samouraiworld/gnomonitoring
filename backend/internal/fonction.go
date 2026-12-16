@@ -444,6 +444,11 @@ func LoadConfig() {
 	// Fall back to EnabledChains[0] if not set or invalid.
 	if Config.DefaultChain != "" {
 		chain, ok := Config.Chains[Config.DefaultChain]
+		if (!ok || !chain.Enabled) && len(EnabledChains) == 0 {
+			// No chain to fall back to: stop with the reason instead of the
+			// index-out-of-range panic below.
+			log.Fatalf("Config error: default_chain %q is not an enabled chain, and no chain is enabled", Config.DefaultChain)
+		}
 		if !ok {
 			log.Printf("Config warning: default_chain %q not found in chains, falling back to %q", Config.DefaultChain, EnabledChains[0])
 			Config.DefaultChain = EnabledChains[0]

@@ -55,9 +55,9 @@ type Claims struct {
 	// AuthorizedParty is the OIDC "azp" claim: the client the token was
 	// actually issued to. Keycloak always sets it on an access token.
 	AuthorizedParty string `json:"azp"`
-	// Audience is the "aud" claim, used as a fallback audience signal when a
-	// token carries no azp. Keycloak commonly sets it to "account" rather than
-	// the client id, so it is not a reliable primary check.
+	// Audience is the "aud" claim: the services the token is meant for.
+	// Keycloak sets "account" unless an audience mapper adds more; it is
+	// checked only against keycloak_audience (Policy.Audience).
 	Audience audience `json:"aud"`
 	// RealmAccess is decoded for logging/debugging only. It is deliberately
 	// NOT consulted by IsAdmin: see PanelClientID.
@@ -106,16 +106,6 @@ func (c *Claims) EffectiveUserID() string {
 
 // accessTokenType is the "typ" claim of a Keycloak access token.
 const accessTokenType = "Bearer"
-
-// signingAlgs pins the token signature algorithms to the asymmetric ones.
-// A token whose header names "none" or an HMAC algorithm (HS256, ...) is
-// refused before any key lookup, whatever the discovery document lists.
-var signingAlgs = []string{
-	oidc.RS256, oidc.RS384, oidc.RS512,
-	oidc.ES256, oidc.ES384, oidc.ES512,
-	oidc.PS256, oidc.PS384, oidc.PS512,
-	oidc.EdDSA,
-}
 
 // Policy names the tokens this backend accepts from the realm.
 type Policy struct {
@@ -167,7 +157,12 @@ func New(ctx context.Context, issuerURL string, policy Policy) (*Verifier, error
 	// tokens carry aud "account", and this backend legitimately serves several
 	// clients. The audience boundary is enforced by checkAllowedClient below,
 	// against "azp", instead, and by checkAudience when an audience is set.
-	verifier := provider.Verifier(&oidc.Config{SkipClientIDCheck: true, SupportedSigningAlgs: signingAlgs})
+	//
+	// SupportedSigningAlgs is left empty on purpose: go-oidc then accepts only
+	// the algorithms the issuer's discovery document lists that are also
+	// asymmetric (RS, ES, PS, EdDSA), so "none" and HMAC (HS256, ...) are
+	// refused even when the realm lists them (TestVerifyToken_Rejects).
+	verifier := provider.Verifier(&oidc.Config{SkipClientIDCheck: true})
 	return &Verifier{
 		provider:       provider,
 		verifier:       verifier,
@@ -176,26 +171,22 @@ func New(ctx context.Context, issuerURL string, policy Policy) (*Verifier, error
 	}, nil
 }
 
-// checkAllowedClient enforces the audience boundary New documents. Keycloak
-// sets "azp" to the client that obtained the token, so that is the primary
-// signal; "aud" is consulted only for a token that carries no azp at all.
+// checkAllowedClient enforces the client boundary New documents. Keycloak sets
+// "azp" to the client that obtained the token, on every access token. "aud"
+// names the services the token is meant for, not the client that obtained it,
+// so it never stands in for a missing azp: such a token is refused.
 func (v *Verifier) checkAllowedClient(c *Claims) error {
 	if len(v.allowedClients) == 0 {
 		// Unreachable through New; fail closed if a zero Verifier is ever used.
 		return fmt.Errorf("keycloakauth: no allowed clients configured")
 	}
-	if c.AuthorizedParty != "" {
-		if slices.Contains(v.allowedClients, c.AuthorizedParty) {
-			return nil
-		}
-		return fmt.Errorf("keycloakauth: token issued to client %q, which is not in keycloak_allowed_clients", c.AuthorizedParty)
+	if c.AuthorizedParty == "" {
+		return fmt.Errorf("keycloakauth: token has no azp claim")
 	}
-	for _, aud := range c.Audience {
-		if slices.Contains(v.allowedClients, aud) {
-			return nil
-		}
+	if slices.Contains(v.allowedClients, c.AuthorizedParty) {
+		return nil
 	}
-	return fmt.Errorf("keycloakauth: token has no azp and no allowed audience")
+	return fmt.Errorf("keycloakauth: token issued to client %q, which is not in keycloak_allowed_clients", c.AuthorizedParty)
 }
 
 // checkAudience requires the configured audience, when there is one, among the
