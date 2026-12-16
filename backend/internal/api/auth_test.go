@@ -17,7 +17,7 @@ import (
 
 func newTestVerifier(t *testing.T, realm *kctest.Realm) *keycloakauth.Verifier {
 	t.Helper()
-	v, err := keycloakauth.New(context.Background(), realm.Issuer, []string{keycloakauth.PanelClientID})
+	v, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}})
 	require.NoError(t, err)
 	return v
 }
@@ -522,7 +522,7 @@ func TestDualAccept_WhileIssuerUnreachable(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	verifier, err := keycloakauth.Discover(ctx, realm.Issuer, []string{keycloakauth.PanelClientID}, keycloakauth.DefaultBackoff)
+	verifier, err := keycloakauth.Discover(ctx, realm.Issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}}, keycloakauth.DefaultBackoff)
 	require.NoError(t, err)
 	require.False(t, verifier.Ready())
 
@@ -620,5 +620,115 @@ func TestBuildAuthSetup_KeycloakMode(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, w.Code)
 		assert.Equal(t, "https://panel.example.com", w.Header().Get("Access-Control-Allow-Origin"))
+	})
+}
+
+// keycloak_audience reaches the verifier: once set, a panel admin token
+// without that audience is refused on /admin/*, and one with it passes.
+func TestBuildAuthSetup_EnforcesConfiguredAudience(t *testing.T) {
+	realm := kctest.NewRealm(t)
+
+	prev := internal.Config
+	defer func() { internal.Config = prev }()
+	internal.Config.AuthProvider = internal.AuthProviderClerk
+	internal.Config.ClerkSecretKey = "sk_test_dummy"
+	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
+	internal.Config.KeycloakAudience = "gnomonitoring-api"
+	internal.Config.DevMode = false
+
+	auth, err := buildAuthSetup(context.Background())
+	require.NoError(t, err)
+	adminChain := auth.admin(auth.adminRole(dummyOKHandler))
+
+	for name, tc := range map[string]struct {
+		aud  any
+		want int
+	}{
+		"aud account only":      {"account", http.StatusUnauthorized},
+		"aud lists the API":     {[]string{"account", "gnomonitoring-api"}, http.StatusOK},
+		"aud names another API": {"memba-api", http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := realm.Token(t, "kc-admin", map[string]any{
+				"aud":             tc.aud,
+				"resource_access": kctest.AdminResourceAccess(),
+			})
+			req := httptest.NewRequest(http.MethodGet, "/admin/status", nil)
+			req.Header.Set("Authorization", "Bearer "+raw)
+			w := httptest.NewRecorder()
+			adminChain.ServeHTTP(w, req)
+			assert.Equal(t, tc.want, w.Code)
+		})
+	}
+}
+
+// Every spelling of an /admin path goes through the Keycloak guard as the
+// mux registers it: the bare /admin only redirects to /admin/, and nothing
+// reaches an admin handler without a panel admin access token. A token that
+// passes gets the router's 404 for an unknown path, which needs no database.
+func TestRegisterAdminRoutes_GuardsEveryAdminPath(t *testing.T) {
+	realm := kctest.NewRealm(t)
+
+	prev := internal.Config
+	defer func() { internal.Config = prev }()
+	internal.Config.AuthProvider = internal.AuthProviderClerk
+	internal.Config.ClerkSecretKey = "sk_test_dummy"
+	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
+	internal.Config.DevMode = false
+
+	auth, err := buildAuthSetup(context.Background())
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	registerAdminRoutes(mux, nil, auth)
+
+	adminToken := keycloakAdminToken(t, realm, keycloakauth.PanelClientID)
+	idToken := realm.Token(t, "kc-admin", map[string]any{
+		"typ":             "ID",
+		"resource_access": kctest.AdminResourceAccess(),
+	})
+	nonAdmin := realm.Token(t, "kc-user", map[string]any{"resource_access": kctest.NonAdminResourceAccess()})
+
+	t.Run("bare /admin redirects without reaching the router", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusTemporaryRedirect, w.Code)
+		assert.Equal(t, "/admin/", w.Header().Get("Location"))
+	})
+
+	paths := []string{"/admin/", "/admin/status", "/admin/chains", "/admin/chains/test12/reinit", "/admin/unknown/deep/path"}
+	for _, path := range paths {
+		for name, tc := range map[string]struct {
+			authorization string
+			want          int
+		}{
+			"no token":                  {"", http.StatusUnauthorized},
+			"ID token of a panel admin": {"Bearer " + idToken, http.StatusUnauthorized},
+			"panel admin of memba-web":  {"Bearer " + keycloakAdminToken(t, realm, "memba-web"), http.StatusUnauthorized},
+			"non-admin access token":    {"Bearer " + nonAdmin, http.StatusForbidden},
+		} {
+			t.Run(path+" "+name, func(t *testing.T) {
+				for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
+					req := httptest.NewRequest(method, path, nil)
+					if tc.authorization != "" {
+						req.Header.Set("Authorization", tc.authorization)
+					}
+					w := httptest.NewRecorder()
+					mux.ServeHTTP(w, req)
+					assert.Equal(t, tc.want, w.Code, "%s %s", method, path)
+				}
+			})
+		}
+	}
+
+	t.Run("panel admin access token passes the guard", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/admin/unknown/deep/path", nil)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 }

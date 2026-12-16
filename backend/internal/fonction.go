@@ -129,7 +129,12 @@ type config struct {
 	// accepts (checked against the token's azp). The realm is shared with other
 	// apps; without this any client in the realm could authenticate here.
 	// Absent or []: ["gnomonitoring-panel"]. Only blank entries: startup stops.
-	KeycloakAllowedClients []string                `yaml:"keycloak_allowed_clients"`
+	KeycloakAllowedClients []string `yaml:"keycloak_allowed_clients"`
+	// KeycloakAudience, when set, must be one of the "aud" values of every
+	// Keycloak token (e.g. "gnomonitoring-api", added by an audience mapper on
+	// the gnomonitoring-panel client). Empty: aud is not checked, and startup
+	// logs a warning while keycloak_issuer is set.
+	KeycloakAudience       string                  `yaml:"keycloak_audience"`
 	DevMode                bool                    `yaml:"dev_mode"`
 	TokenTelegramValidator string                  `yaml:"token_telegram_validator"`
 	TokenTelegramGovdao    string                  `yaml:"token_telegram_govdao"`
@@ -187,6 +192,7 @@ func validateAuthConfig(c *config) error {
 			AuthProviderClerk, AuthProviderKeycloak, c.AuthProvider)
 	}
 	c.KeycloakIssuer = strings.TrimSpace(c.KeycloakIssuer)
+	c.KeycloakAudience = strings.TrimSpace(c.KeycloakAudience)
 
 	// dev_mode opens every authenticated route and lets X-Debug-UserID act as
 	// any user. It may only run where no real authentication is configured,
@@ -304,6 +310,7 @@ type authKeys struct {
 	authProvider   string
 	keycloakIssuer string
 	allowedClients string
+	audience       string
 	clerkFallback  bool
 	clerkSecretKey string
 }
@@ -314,6 +321,7 @@ func authKeysOf(c *config) authKeys {
 		authProvider:   c.AuthProvider,
 		keycloakIssuer: c.KeycloakIssuer,
 		allowedClients: strings.Join(c.KeycloakAllowedClients, ","),
+		audience:       c.KeycloakAudience,
 		clerkFallback:  c.ClerkFallbackEnabled(),
 		clerkSecretKey: c.ClerkSecretKey,
 	}
@@ -409,11 +417,15 @@ func LoadConfig() {
 		log.Fatalf("Config error: %v", err)
 	}
 	startupAuth = authKeysOf(&Config)
-	log.Printf("Auth provider: %s (keycloak clerk fallback: %v, allowed clients: %v)",
-		Config.AuthProvider, *Config.KeycloakClerkFallback, Config.KeycloakAllowedClients)
+	log.Printf("Auth provider: %s (keycloak clerk fallback: %v, allowed clients: %v, audience: %q)",
+		Config.AuthProvider, *Config.KeycloakClerkFallback, Config.KeycloakAllowedClients, Config.KeycloakAudience)
 	if Config.KeycloakIssuer == "" && !Config.DevMode {
 		log.Printf("[auth] WARNING: keycloak_issuer is empty: /admin/* answers 503 until it is set " +
 			"(admin routes accept Keycloak tokens only, in every auth_provider mode)")
+	}
+	if Config.KeycloakIssuer != "" && Config.KeycloakAudience == "" {
+		log.Printf("[auth] WARNING: keycloak_audience is empty: Keycloak tokens are not checked for this API's " +
+			"audience; set it once the realm adds that audience to the panel's access tokens")
 	}
 
 	// Build EnabledChains sorted alphabetically. Reset first: LoadConfig

@@ -46,9 +46,15 @@ func startChainMonitoring(db *gorm.DB, chainID string, chainCfg *internal.ChainC
 }
 
 func main() {
-	internal.LoadConfig()
 	// ========================Init Flags ==================== //
+	// Parsed before LoadConfig so that -check-config stops right after it.
 	internal.InitFlags()
+	// LoadConfig exits with status 1 on any invalid setting.
+	internal.LoadConfig()
+	if *internal.CheckConfig {
+		log.Printf("[main] config.yaml is valid")
+		return
+	}
 
 	// ======================== Init DB ==================== //
 

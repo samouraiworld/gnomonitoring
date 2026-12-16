@@ -58,8 +58,10 @@ func buildAuthSetup(ctx context.Context) (*authSetup, error) {
 	// keycloak_allowed_clients is an error here as in LoadConfig.
 	var verifier *keycloakauth.LazyVerifier
 	if internal.Config.KeycloakIssuer != "" {
-		verifier, err = keycloakauth.Discover(ctx, internal.Config.KeycloakIssuer,
-			internal.Config.KeycloakAllowedClients, keycloakauth.DefaultBackoff)
+		verifier, err = keycloakauth.Discover(ctx, internal.Config.KeycloakIssuer, keycloakauth.Policy{
+			AllowedClients: internal.Config.KeycloakAllowedClients,
+			Audience:       internal.Config.KeycloakAudience,
+		}, keycloakauth.DefaultBackoff)
 		if err != nil {
 			return nil, err
 		}

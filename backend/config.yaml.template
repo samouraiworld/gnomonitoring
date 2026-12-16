@@ -1,5 +1,8 @@
 backend_port: "8989"
 metrics_port: 8888
+# Check this file before a deploy, with the image you are about to run:
+#   ./server -check-config   (exit 0: valid; 1: invalid, with the reason)
+
 # dev_mode opens every authenticated route, /admin/* included. Startup refuses
 # it when keycloak_issuer or clerk_secret_key is set, or auth_provider is
 # "keycloak".
@@ -61,6 +64,16 @@ keycloak_clerk_fallback: true
 # reviewed. [] also means that default; a list of blank entries stops startup.
 keycloak_allowed_clients:
   - "gnomonitoring-panel"
+
+# keycloak_audience, when set, must be one of the "aud" values of every Keycloak
+# token, so a token minted for another service of the realm is refused here.
+# Add an audience mapper to the gnomonitoring-panel client first (Clients →
+# gnomonitoring-panel → Client scopes → gnomonitoring-panel-dedicated → Add
+# mapper → By configuration → Audience; included custom audience
+# "gnomonitoring-api", add to access token on), check a fresh panel token
+# carries it, then set this key and restart. Empty: aud is not checked, and
+# startup logs a warning while keycloak_issuer is set.
+keycloak_audience: ""
 
 token_telegram_validator: ""
 token_telegram_govdao: ""

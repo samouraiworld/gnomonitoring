@@ -6,7 +6,7 @@ selected at runtime by the `auth_provider` key in `config.yaml`:
 | `auth_provider` | Token verification | Admin check |
 | --- | --- | --- |
 | `clerk` (default) | JWKS signature/issuer/expiry check against the instance's keys, fetched from Clerk's Backend API with `clerk_secret_key` (`internal/clerkauth`) | none: `/admin/*` is Keycloak-only, see below |
-| `keycloak` | JWKS signature/issuer/expiry check against the realm's OIDC discovery document (`internal/keycloakauth`) | the `admin` role on the `gnomonitoring-panel` **client**, read straight out of the validated token |
+| `keycloak` | JWKS signature (asymmetric algorithms only), issuer, `exp`/`nbf` check against the realm's OIDC discovery document, access tokens only (`typ: Bearer`), allowed client, optional audience (`internal/keycloakauth`) | the `admin` role on the `gnomonitoring-panel` **client**, read straight out of the validated token |
 
 `auth_provider` selects the provider of the general routes only. `/admin/*`
 accepts Keycloak tokens only, in **both** modes: a token issued to the
@@ -67,6 +67,7 @@ that compatibility. See the [release handoff](monitoring-release-handoff.md).
 auth_provider: "keycloak"                                       # or "clerk"
 keycloak_issuer: "https://auth.kodera.io/realms/samourai-app"   # required in keycloak mode; /admin/* needs it in both
 keycloak_allowed_clients: ["gnomonitoring-panel"]               # audience boundary; see below
+keycloak_audience: "gnomonitoring-api"                          # optional; empty = aud not checked; see below
 keycloak_clerk_fallback: true                                   # default true; see below
 clerk_secret_key: "sk_live_..."                                 # still needed while the fallback is on
 ```
@@ -143,6 +144,30 @@ here. Add another application only after its Keycloak use has been reviewed.
 
 The client-scoped admin role limits what a foreign token can *do*; the allowlist
 is what stops it being accepted at all. Both matter.
+
+## Which tokens are accepted
+
+Every Keycloak token, on `/admin/*` and on the general routes, must also pass
+these checks:
+
+- **Access tokens only.** The `typ` claim must be `Bearer`. An ID token
+  (`typ: ID`) of the panel is signed by the same realm key and carries the same
+  `azp` and roles, so without this check it would pass as an access token. A
+  token with no `typ` is refused.
+- **Asymmetric signatures only.** The verifier accepts RS, ES and PS
+  algorithms and EdDSA, whatever the discovery document lists. A token whose
+  header names `none` or an HMAC algorithm (`HS256`, ...) is refused before any
+  key lookup.
+- **Validity window.** `exp` must be in the future and `nbf`, when present, in
+  the past (go-oidc allows 5 minutes of clock skew on `nbf`).
+- **Audience, when configured.** With `keycloak_audience` set (for example
+  `gnomonitoring-api`), the token's `aud` must include it. Keycloak adds an API
+  audience only through an audience mapper on the client: add one on
+  `gnomonitoring-panel` (included custom audience `gnomonitoring-api`, access
+  token only), check that a fresh panel token carries it, then set the key and
+  restart. Set the key before the mapper exists and every Keycloak token gets
+  `401`. Empty, `aud` is not checked and startup logs a warning while
+  `keycloak_issuer` is set; `azp` is then the only client boundary.
 
 ## ⚠️ Realm prerequisite: `clerk_user_id` must not be user-writable
 
@@ -251,8 +276,26 @@ Memba (`https://memba.club`, and any other Memba origin still served).
 
 `POST /admin/config/reload` runs the same checks and defaults as startup and
 refuses a file that changes `dev_mode`, `auth_provider`, `keycloak_issuer`,
-`keycloak_allowed_clients`, `keycloak_clerk_fallback` or `clerk_secret_key`: the
-auth middlewares are built once at startup, so those keys need a restart.
+`keycloak_allowed_clients`, `keycloak_audience`, `keycloak_clerk_fallback` or
+`clerk_secret_key`: the auth middlewares are built once at startup, so those
+keys need a restart.
+
+## Checking a config before a deploy
+
+Startup stops (`log.Fatalf`) on an invalid authentication or CORS setting: a
+`"*"` in `allow_origin` outside `dev_mode`, a non-https `keycloak_issuer`,
+`dev_mode: true` next to a `clerk_secret_key` or a `keycloak_issuer`, and so on.
+To find out before a deploy, run the image you are about to deploy against the
+exact production `config.yaml`:
+
+```sh
+docker run --rm -v /path/to/config.yaml:/app/config.yaml:ro <image> -check-config
+```
+
+`-check-config` runs the startup checks only, opens no database and makes no
+network request, and exits `0` when the server would start, `1` with the reason
+otherwise. Read its `Allowed CORS origins` line too: it must list the panel and
+memba origins.
 
 ## Rollback
 

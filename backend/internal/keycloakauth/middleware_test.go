@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/samouraiworld/gnomonitoring/backend/internal/keycloakauth"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/keycloakauth/kctest"
@@ -16,7 +17,12 @@ func newVerifier(t *testing.T, realm *kctest.Realm, allowedClients ...string) *k
 	if len(allowedClients) == 0 {
 		allowedClients = []string{keycloakauth.PanelClientID}
 	}
-	v, err := keycloakauth.New(context.Background(), realm.Issuer, allowedClients)
+	return newVerifierWithPolicy(t, realm, keycloakauth.Policy{AllowedClients: allowedClients})
+}
+
+func newVerifierWithPolicy(t *testing.T, realm *kctest.Realm, policy keycloakauth.Policy) *keycloakauth.Verifier {
+	t.Helper()
+	v, err := keycloakauth.New(context.Background(), realm.Issuer, policy)
 	if err != nil {
 		t.Fatalf("keycloakauth.New: %v", err)
 	}
@@ -24,7 +30,7 @@ func newVerifier(t *testing.T, realm *kctest.Realm, allowedClients ...string) *k
 }
 
 func TestNew_RejectsEmptyIssuer(t *testing.T) {
-	if _, err := keycloakauth.New(context.Background(), "  ", nil); err == nil {
+	if _, err := keycloakauth.New(context.Background(), "  ", keycloakauth.Policy{}); err == nil {
 		t.Fatal("New(\"\") returned no error, want one: an empty keycloak_issuer must fail loudly at startup")
 	}
 }
@@ -39,7 +45,7 @@ func TestNew_RejectsEmptyAllowedClients(t *testing.T) {
 		"blank entries": {"", "  "},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := keycloakauth.New(context.Background(), realm.Issuer, clients)
+			_, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{AllowedClients: clients})
 			if !errors.Is(err, keycloakauth.ErrNoAllowedClients) {
 				t.Fatalf("New() error = %v, want ErrNoAllowedClients", err)
 			}
@@ -79,7 +85,15 @@ func TestVerifyToken_Rejects(t *testing.T) {
 		"signed by an unpublished key": realm.TokenSignedByStranger(t, "kc-sub-1"),
 		"issued by another issuer":     realm.TokenWithIssuer(t, "https://evil.example/realms/gno-world", "kc-sub-1"),
 		"expired":                      realm.ExpiredToken(t, "kc-sub-1"),
-		"not a JWT at all":             "not-a-token",
+		"not valid before an hour from now": realm.Token(t, "kc-sub-1", map[string]any{
+			"nbf": time.Now().Add(time.Hour).Unix(),
+		}),
+		"signed with HS256 keyed by the public key": realm.HMACToken(t, "kc-sub-1"),
+		"unsigned, alg none":                        realm.UnsignedToken(t, "kc-sub-1"),
+		"an ID token (typ ID)":                      realm.Token(t, "kc-sub-1", map[string]any{"typ": "ID"}),
+		"a refresh token (typ Refresh)":             realm.Token(t, "kc-sub-1", map[string]any{"typ": "Refresh"}),
+		"no typ claim":                              realm.Token(t, "kc-sub-1", map[string]any{"typ": nil}),
+		"not a JWT at all":                          "not-a-token",
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -194,4 +208,36 @@ func TestVerifyToken_EnforcesClientAllowlist(t *testing.T) {
 			t.Errorf("VerifyToken() = %v, want nil when aud names an allowed client", err)
 		}
 	})
+}
+
+// keycloak_audience, when set, requires the API audience a Keycloak audience
+// mapper adds to the panel's access tokens. Unset, aud is not checked.
+func TestVerifyToken_Audience(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	const api = "gnomonitoring-api"
+	withAud := newVerifierWithPolicy(t, realm, keycloakauth.Policy{
+		AllowedClients: []string{keycloakauth.PanelClientID},
+		Audience:       " " + api + " ",
+	})
+
+	cases := []struct {
+		name     string
+		verifier *keycloakauth.Verifier
+		aud      any
+		wantOK   bool
+	}{
+		{"set: aud lists the API", withAud, []string{"account", api}, true},
+		{"set: aud is the API alone", withAud, api, true},
+		{"set: aud is account only", withAud, "account", false},
+		{"set: aud names another API", withAud, []string{"account", "memba-api"}, false},
+		{"unset: aud is account only", newVerifier(t, realm), "account", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.verifier.VerifyToken(context.Background(), realm.Token(t, "kc-sub-1", map[string]any{"aud": tc.aud}))
+			if gotOK := err == nil; gotOK != tc.wantOK {
+				t.Errorf("VerifyToken() error = %v, want accepted = %v", err, tc.wantOK)
+			}
+		})
+	}
 }

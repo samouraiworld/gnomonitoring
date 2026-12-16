@@ -62,14 +62,14 @@ type LazyVerifier struct {
 // ready yet, and retries in the background with backoff until one attempt
 // succeeds or ctx is done.
 //
-// An empty or malformed issuerURL, or an empty allowedClients, is an error: it
+// An empty or malformed issuerURL, or an empty policy.AllowedClients, is an error: it
 // is a configuration mistake that no retry can fix.
-func Discover(ctx context.Context, issuerURL string, allowedClients []string, backoff Backoff) (*LazyVerifier, error) {
+func Discover(ctx context.Context, issuerURL string, policy Policy, backoff Backoff) (*LazyVerifier, error) {
 	issuerURL = strings.TrimSpace(issuerURL)
 	if issuerURL == "" {
 		return nil, fmt.Errorf("keycloakauth: keycloak_issuer is empty")
 	}
-	if _, err := normalizeAllowedClients(allowedClients); err != nil {
+	if _, err := normalizeAllowedClients(policy.AllowedClients); err != nil {
 		return nil, err
 	}
 	if u, err := url.Parse(issuerURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
@@ -80,19 +80,19 @@ func Discover(ctx context.Context, issuerURL string, allowedClients []string, ba
 	}
 	backoff.Max = max(backoff.Max, backoff.Initial)
 	l := &LazyVerifier{issuer: issuerURL}
-	err := l.attempt(ctx, issuerURL, allowedClients)
+	err := l.attempt(ctx, issuerURL, policy)
 	if err == nil {
 		return l, nil
 	}
 	log.Printf("[auth] ERROR: Keycloak issuer discovery failed: %v; authenticated routes answer 503 "+
 		"until it succeeds, next attempt in %s", err, backoff.Initial)
-	go l.retry(ctx, issuerURL, allowedClients, backoff)
+	go l.retry(ctx, issuerURL, policy, backoff)
 	return l, nil
 }
 
 // attempt runs one bounded discovery and, on success, publishes the Verifier.
-func (l *LazyVerifier) attempt(ctx context.Context, issuerURL string, allowedClients []string) error {
-	v, err := New(oidc.ClientContext(ctx, issuerClient), issuerURL, allowedClients)
+func (l *LazyVerifier) attempt(ctx context.Context, issuerURL string, policy Policy) error {
+	v, err := New(oidc.ClientContext(ctx, issuerClient), issuerURL, policy)
 	if err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ func checkJWKS(ctx context.Context, provider *oidc.Provider) error {
 	return nil
 }
 
-func (l *LazyVerifier) retry(ctx context.Context, issuerURL string, allowedClients []string, backoff Backoff) {
+func (l *LazyVerifier) retry(ctx context.Context, issuerURL string, policy Policy, backoff Backoff) {
 	delay := backoff.Initial
 	for attempt := 2; ; attempt++ {
 		timer := time.NewTimer(delay)
@@ -145,7 +145,7 @@ func (l *LazyVerifier) retry(ctx context.Context, issuerURL string, allowedClien
 			return
 		case <-timer.C:
 		}
-		err := l.attempt(ctx, issuerURL, allowedClients)
+		err := l.attempt(ctx, issuerURL, policy)
 		if err == nil {
 			log.Printf("[auth] Keycloak issuer discovery succeeded on attempt %d; authenticated routes enabled", attempt)
 			return

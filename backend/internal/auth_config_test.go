@@ -287,6 +287,12 @@ func TestReloadConfig(t *testing.T) {
 		require.NoError(t, reloadFrom(t, reloadBase+"keycloak_allowed_clients: []\n"+authTestChains))
 		assert.Equal(t, []string{"gnomonitoring-panel"}, Config.KeycloakAllowedClients)
 	})
+	t.Run("audience changed is refused", func(t *testing.T) {
+		err := reloadFrom(t, reloadBase+`keycloak_audience: "gnomonitoring-api"`+"\n"+authTestChains)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "restart")
+		assert.Empty(t, Config.KeycloakAudience)
+	})
 	t.Run("blank allowed clients is refused", func(t *testing.T) {
 		require.Error(t, reloadFrom(t, reloadBase+`keycloak_allowed_clients: [""]`+"\n"+authTestChains))
 	})
@@ -350,4 +356,14 @@ keycloak_allowed_clients: []
 	require.NoError(t, yaml.Unmarshal(data, &c))
 	require.NoError(t, validateAuthConfig(&c))
 	assert.Equal(t, []string{"gnomonitoring-panel"}, c.KeycloakAllowedClients)
+}
+
+// keycloak_audience is optional and trimmed; it is checked by the verifier.
+func TestLoadConfig_KeycloakAudience(t *testing.T) {
+	loadConfigFrom(t, `
+backend_port: "8989"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: " gnomonitoring-api "
+`+authTestChains)
+	assert.Equal(t, "gnomonitoring-api", Config.KeycloakAudience)
 }
