@@ -130,10 +130,9 @@ type config struct {
 	// apps; without this any client in the realm could authenticate here.
 	// Absent or []: ["gnomonitoring-panel"]. Only blank entries: startup stops.
 	KeycloakAllowedClients []string `yaml:"keycloak_allowed_clients"`
-	// KeycloakAudience, when set, must be one of the "aud" values of every
-	// Keycloak token (e.g. "gnomonitoring-api", added by an audience mapper on
-	// the gnomonitoring-panel client). Empty: aud is not checked, and startup
-	// logs a warning while keycloak_issuer is set.
+	// KeycloakAudience must be one of the "aud" values of every Keycloak token
+	// (e.g. "gnomonitoring-api", added by an audience mapper on the
+	// gnomonitoring-panel client). Required whenever keycloak_issuer is set.
 	KeycloakAudience       string                  `yaml:"keycloak_audience"`
 	DevMode                bool                    `yaml:"dev_mode"`
 	TokenTelegramValidator string                  `yaml:"token_telegram_validator"`
@@ -216,6 +215,13 @@ func validateAuthConfig(c *config) error {
 	if c.KeycloakIssuer != "" {
 		if err := validateIssuerURL(c.KeycloakIssuer); err != nil {
 			return err
+		}
+		// Without an audience, a token the panel obtained for another service
+		// of the realm would open this API, /admin/* included.
+		if c.KeycloakAudience == "" {
+			return fmt.Errorf("keycloak_audience is required when keycloak_issuer is set: " +
+				"add an audience mapper to the gnomonitoring-panel client in the realm, " +
+				"then set it to that audience, e.g. \"gnomonitoring-api\" (see docs/authentication.md)")
 		}
 	}
 
@@ -422,10 +428,6 @@ func LoadConfig() {
 	if Config.KeycloakIssuer == "" && !Config.DevMode {
 		log.Printf("[auth] WARNING: keycloak_issuer is empty: /admin/* answers 503 until it is set " +
 			"(admin routes accept Keycloak tokens only, in every auth_provider mode)")
-	}
-	if Config.KeycloakIssuer != "" && Config.KeycloakAudience == "" {
-		log.Printf("[auth] WARNING: keycloak_audience is empty: Keycloak tokens are not checked for this API's " +
-			"audience; set it once the realm adds that audience to the panel's access tokens")
 	}
 
 	// Build EnabledChains sorted alphabetically. Reset first: LoadConfig

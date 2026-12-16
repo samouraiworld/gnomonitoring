@@ -17,7 +17,7 @@ import (
 
 func newTestVerifier(t *testing.T, realm *kctest.Realm) *keycloakauth.Verifier {
 	t.Helper()
-	v, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}})
+	v, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}, Audience: kctest.Audience})
 	require.NoError(t, err)
 	return v
 }
@@ -317,6 +317,7 @@ func TestBuildAuthSetup_ClerkMode(t *testing.T) {
 	internal.Config.AuthProvider = internal.AuthProviderClerk
 	internal.Config.ClerkSecretKey = clerktest.SecretKey
 	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAudience = kctest.Audience
 	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
 	internal.Config.DevMode = false
 	clerkAPIURL = api.URL
@@ -395,6 +396,7 @@ func TestBuildAuthSetup_RefusesEmptyAllowedClients(t *testing.T) {
 			defer func() { internal.Config = prev }()
 			internal.Config.AuthProvider = mode
 			internal.Config.KeycloakIssuer = realm.Issuer
+			internal.Config.KeycloakAudience = kctest.Audience
 			internal.Config.KeycloakAllowedClients = []string{}
 			internal.Config.ClerkSecretKey = "sk_test_dummy"
 
@@ -412,6 +414,7 @@ func TestBuildAuthSetup_KeycloakModeDegradesOnUnreachableIssuer(t *testing.T) {
 	defer func() { internal.Config = prev }()
 	internal.Config.AuthProvider = internal.AuthProviderKeycloak
 	internal.Config.KeycloakIssuer = "http://127.0.0.1:1/realms/gno-world"
+	internal.Config.KeycloakAudience = kctest.Audience
 	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
 	internal.Config.ClerkSecretKey = "sk_test_dummy"
 	fallbackOff := false
@@ -445,6 +448,7 @@ func TestBuildAuthSetup_AdminNeedsPanelClientEvenIfOtherClientAllowed(t *testing
 	defer func() { internal.Config = prev }()
 	internal.Config.AuthProvider = internal.AuthProviderKeycloak
 	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAudience = kctest.Audience
 	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID, "memba-web"}
 	internal.Config.ClerkSecretKey = "sk_test_dummy"
 	internal.Config.DevMode = false
@@ -483,6 +487,7 @@ func TestBuildAuthSetup_KeycloakModeAdminRefusesClerkWithFallbackOn(t *testing.T
 	defer func() { internal.Config, clerkAPIURL = prev, prevURL }()
 	internal.Config.AuthProvider = internal.AuthProviderKeycloak
 	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAudience = kctest.Audience
 	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
 	internal.Config.ClerkSecretKey = clerktest.SecretKey
 	internal.Config.DevMode = false
@@ -522,7 +527,7 @@ func TestDualAccept_WhileIssuerUnreachable(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	verifier, err := keycloakauth.Discover(ctx, realm.Issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}}, keycloakauth.DefaultBackoff)
+	verifier, err := keycloakauth.Discover(ctx, realm.Issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}, Audience: kctest.Audience}, keycloakauth.DefaultBackoff)
 	require.NoError(t, err)
 	require.False(t, verifier.Ready())
 
@@ -561,6 +566,7 @@ func TestBuildAuthSetup_KeycloakMode(t *testing.T) {
 	defer func() { internal.Config = prev }()
 	internal.Config.AuthProvider = internal.AuthProviderKeycloak
 	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAudience = kctest.Audience
 	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
 	internal.Config.ClerkSecretKey = "sk_test_dummy"
 	internal.Config.DevMode = false
@@ -634,7 +640,7 @@ func TestBuildAuthSetup_EnforcesConfiguredAudience(t *testing.T) {
 	internal.Config.ClerkSecretKey = "sk_test_dummy"
 	internal.Config.KeycloakIssuer = realm.Issuer
 	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
-	internal.Config.KeycloakAudience = "gnomonitoring-api"
+	internal.Config.KeycloakAudience = kctest.Audience
 	internal.Config.DevMode = false
 
 	auth, err := buildAuthSetup(context.Background())
@@ -675,6 +681,7 @@ func TestRegisterAdminRoutes_GuardsEveryAdminPath(t *testing.T) {
 	internal.Config.AuthProvider = internal.AuthProviderClerk
 	internal.Config.ClerkSecretKey = "sk_test_dummy"
 	internal.Config.KeycloakIssuer = realm.Issuer
+	internal.Config.KeycloakAudience = kctest.Audience
 	internal.Config.KeycloakAllowedClients = []string{keycloakauth.PanelClientID}
 	internal.Config.DevMode = false
 

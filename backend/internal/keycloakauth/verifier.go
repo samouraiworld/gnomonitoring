@@ -112,9 +112,9 @@ type Policy struct {
 	// AllowedClients names the realm clients whose tokens are accepted, checked
 	// against the "azp" claim. Must hold at least one non-blank entry.
 	AllowedClients []string
-	// Audience, when not empty, must be one of the token's "aud" values. It is
-	// set by an audience mapper on the client in Keycloak, and marks the token
-	// as meant for this API rather than for another service of the realm.
+	// Audience must be one of the token's "aud" values. An audience mapper on
+	// the client in Keycloak adds it, and it marks the token as meant for this
+	// API rather than for another service of the realm. Must not be blank.
 	Audience string
 }
 
@@ -125,7 +125,7 @@ type Verifier struct {
 	// allowedClients restricts which realm clients' tokens this backend
 	// accepts. Never empty: New refuses an empty list.
 	allowedClients []string
-	// audience, when not empty, must be in the token's "aud" claim.
+	// audience must be in the token's "aud" claim. Never empty: New refuses it.
 	audience string
 }
 
@@ -138,7 +138,8 @@ type Verifier struct {
 // client-scoped admin role limits what such a token can *do*, but an audience
 // boundary is what stops it being presented at all. An empty list (or one
 // holding only blank entries) is an error: accepting every client of a shared
-// realm is never a safe default. policy.Audience is optional: see Policy.
+// realm is never a safe default. A blank policy.Audience is an error too
+// (ErrNoAudience): see Policy.
 func New(ctx context.Context, issuerURL string, policy Policy) (*Verifier, error) {
 	issuerURL = strings.TrimSpace(issuerURL)
 	if issuerURL == "" {
@@ -147,6 +148,10 @@ func New(ctx context.Context, issuerURL string, policy Policy) (*Verifier, error
 	allowedClients, err := normalizeAllowedClients(policy.AllowedClients)
 	if err != nil {
 		return nil, err
+	}
+	audience := strings.TrimSpace(policy.Audience)
+	if audience == "" {
+		return nil, ErrNoAudience
 	}
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -167,7 +172,7 @@ func New(ctx context.Context, issuerURL string, policy Policy) (*Verifier, error
 		provider:       provider,
 		verifier:       verifier,
 		allowedClients: allowedClients,
-		audience:       strings.TrimSpace(policy.Audience),
+		audience:       audience,
 	}, nil
 }
 
@@ -189,14 +194,22 @@ func (v *Verifier) checkAllowedClient(c *Claims) error {
 	return fmt.Errorf("keycloakauth: token issued to client %q, which is not in keycloak_allowed_clients", c.AuthorizedParty)
 }
 
-// checkAudience requires the configured audience, when there is one, among the
-// token's "aud" values.
+// checkAudience requires the configured audience among the token's "aud"
+// values.
 func (v *Verifier) checkAudience(c *Claims) error {
-	if v.audience == "" || slices.Contains(c.Audience, v.audience) {
+	if v.audience == "" {
+		// Unreachable through New; fail closed if a zero Verifier is ever used.
+		return fmt.Errorf("keycloakauth: no audience configured")
+	}
+	if slices.Contains(c.Audience, v.audience) {
 		return nil
 	}
 	return fmt.Errorf("keycloakauth: token audience %q does not include %q", []string(c.Audience), v.audience)
 }
+
+// ErrNoAudience is returned by New and Discover when keycloak_audience is blank.
+var ErrNoAudience = errors.New("keycloakauth: keycloak_audience is empty; " +
+	"set the API audience the realm adds to the panel's access tokens, e.g. \"gnomonitoring-api\"")
 
 // ErrNoAllowedClients is returned by New and Discover when keycloak_allowed_clients
 // is empty.
@@ -220,7 +233,7 @@ func normalizeAllowedClients(clients []string) ([]string, error) {
 
 // VerifyToken validates a raw bearer token's signature algorithm and
 // signature, issuer, expiry and not-before time, then requires an access token
-// ("typ" Bearer) from an allowed client, with the configured audience if any.
+// ("typ" Bearer) from an allowed client, carrying the configured audience.
 // It returns the decoded claims. It writes nothing and is the primitive the
 // dual-accept middleware needs in order to fall back to Clerk on failure.
 func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (*Claims, error) {

@@ -59,6 +59,7 @@ func TestLoadConfig_KeycloakProvider(t *testing.T) {
 backend_port: "8989"
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 `+authTestChains)
 
 	assert.Equal(t, AuthProviderKeycloak, Config.AuthProvider)
@@ -73,6 +74,7 @@ func TestLoadConfig_KeycloakClerkFallbackCanBeDisabled(t *testing.T) {
 backend_port: "8989"
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 keycloak_clerk_fallback: false
 `+authTestChains)
 
@@ -87,6 +89,7 @@ func TestLoadConfig_KeycloakAllowedClientsDefaultsToOwnClient(t *testing.T) {
 backend_port: "8989"
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 `+authTestChains)
 
 	assert.Equal(t, []string{"gnomonitoring-panel"}, Config.KeycloakAllowedClients)
@@ -97,6 +100,7 @@ func TestLoadConfig_KeycloakAllowedClientsExplicit(t *testing.T) {
 backend_port: "8989"
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 keycloak_allowed_clients:
   - "gnomonitoring-panel"
   - "memba-web"
@@ -134,6 +138,7 @@ func TestValidateAuthConfig_EmptyAllowedClients(t *testing.T) {
 		"keycloak, flow []": `
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 keycloak_allowed_clients: []
 `,
 		"clerk, flow []": `
@@ -155,6 +160,7 @@ keycloak_allowed_clients:
 	_, err := validateYAML(t, `
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 keycloak_allowed_clients: ["  ", ""]
 `)
 	require.Error(t, err)
@@ -165,6 +171,7 @@ func TestValidateAuthConfig_AllowedClientsTrimmed(t *testing.T) {
 	c, err := validateYAML(t, `
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 keycloak_allowed_clients: [" gnomonitoring-panel ", ""]
 `)
 	require.NoError(t, err)
@@ -182,11 +189,13 @@ func TestValidateAuthConfig_DevMode(t *testing.T) {
 		{"with keycloak_issuer in clerk mode", `
 dev_mode: true
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 `, "dev_mode must not be enabled when keycloak_issuer is set"},
 		{"with keycloak_issuer in keycloak mode", `
 dev_mode: true
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 `, "dev_mode must not be enabled when keycloak_issuer is set"},
 		{"in keycloak mode without issuer", `
 dev_mode: true
@@ -262,6 +271,7 @@ backend_port: "8989"
 allow_origin: "https://memba.club/"
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 `
 
 // A reload runs the startup checks and defaults, and refuses to change the
@@ -288,10 +298,10 @@ func TestReloadConfig(t *testing.T) {
 		assert.Equal(t, []string{"gnomonitoring-panel"}, Config.KeycloakAllowedClients)
 	})
 	t.Run("audience changed is refused", func(t *testing.T) {
-		err := reloadFrom(t, reloadBase+`keycloak_audience: "gnomonitoring-api"`+"\n"+authTestChains)
+		err := reloadFrom(t, reloadBase+`keycloak_audience: "other-api"`+"\n"+authTestChains)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "restart")
-		assert.Empty(t, Config.KeycloakAudience)
+		assert.Equal(t, "gnomonitoring-api", Config.KeycloakAudience)
 	})
 	t.Run("blank allowed clients is refused", func(t *testing.T) {
 		require.Error(t, reloadFrom(t, reloadBase+`keycloak_allowed_clients: [""]`+"\n"+authTestChains))
@@ -302,6 +312,7 @@ backend_port: "8989"
 allow_origin: "*"
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
 `+authTestChains))
 		assert.Equal(t, []string{"https://memba.club"}, Config.AllowedOrigins)
 	})
@@ -332,7 +343,7 @@ func TestValidateAuthConfig_IssuerMustBeHTTPS(t *testing.T) {
 		"auth.samourai.app/realms/gno-world":         false,
 	} {
 		t.Run(issuer, func(t *testing.T) {
-			c := config{AuthProvider: AuthProviderClerk, KeycloakIssuer: issuer}
+			c := config{AuthProvider: AuthProviderClerk, KeycloakIssuer: issuer, KeycloakAudience: "gnomonitoring-api"}
 			err := validateAuthConfig(&c)
 			assert.Equal(t, ok, err == nil, "err = %v", err)
 		})
@@ -366,4 +377,20 @@ keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
 keycloak_audience: " gnomonitoring-api "
 `+authTestChains)
 	assert.Equal(t, "gnomonitoring-api", Config.KeycloakAudience)
+}
+
+// keycloak_audience is required whenever keycloak_issuer is set, in both
+// modes: without it a panel token meant for another service opens this API.
+func TestValidateAuthConfig_AudienceRequiredWithIssuer(t *testing.T) {
+	for _, mode := range []string{AuthProviderClerk, AuthProviderKeycloak} {
+		for _, audience := range []string{"", "  "} {
+			c := config{AuthProvider: mode, KeycloakIssuer: "https://auth.samourai.app/realms/gno-world", KeycloakAudience: audience}
+			err := validateAuthConfig(&c)
+			require.Error(t, err, "mode %s, audience %q", mode, audience)
+			assert.Contains(t, err.Error(), "keycloak_audience is required")
+		}
+	}
+	// No issuer: Keycloak is not used, so no audience is needed.
+	c := config{AuthProvider: AuthProviderClerk}
+	assert.NoError(t, validateAuthConfig(&c))
 }

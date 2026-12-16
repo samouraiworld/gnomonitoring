@@ -6,7 +6,7 @@ selected at runtime by the `auth_provider` key in `config.yaml`:
 | `auth_provider` | Token verification | Admin check |
 | --- | --- | --- |
 | `clerk` (default) | JWKS signature/issuer/expiry check against the instance's keys, fetched from Clerk's Backend API with `clerk_secret_key` (`internal/clerkauth`) | none: `/admin/*` is Keycloak-only, see below |
-| `keycloak` | JWKS signature (asymmetric algorithms only), issuer, `exp`/`nbf` check against the realm's OIDC discovery document, access tokens only (`typ: Bearer`), allowed client, optional audience (`internal/keycloakauth`) | the `admin` role on the `gnomonitoring-panel` **client**, read straight out of the validated token |
+| `keycloak` | JWKS signature (asymmetric algorithms only), issuer, `exp`/`nbf` check against the realm's OIDC discovery document, access tokens only (`typ: Bearer`), allowed client, API audience (`keycloak_audience`) (`internal/keycloakauth`) | the `admin` role on the `gnomonitoring-panel` **client**, read straight out of the validated token |
 
 `auth_provider` selects the provider of the general routes only. `/admin/*`
 accepts Keycloak tokens only, in **both** modes: a token issued to the
@@ -67,7 +67,7 @@ that compatibility. See the [release handoff](monitoring-release-handoff.md).
 auth_provider: "keycloak"                                       # or "clerk"
 keycloak_issuer: "https://auth.kodera.io/realms/samourai-app"   # required in keycloak mode; /admin/* needs it in both
 keycloak_allowed_clients: ["gnomonitoring-panel"]               # audience boundary; see below
-keycloak_audience: "gnomonitoring-api"                          # optional; empty = aud not checked; see below
+keycloak_audience: "gnomonitoring-api"                          # required with keycloak_issuer; see below
 keycloak_clerk_fallback: true                                   # default true; see below
 clerk_secret_key: "sk_live_..."                                 # still needed while the fallback is on
 ```
@@ -163,15 +163,18 @@ these checks:
   algorithms.
 - **Validity window.** `exp` must be in the future and `nbf`, when present, in
   the past (go-oidc allows 5 minutes of clock skew on `nbf`).
-- **Audience, when configured.** With `keycloak_audience` set (for example
-  `gnomonitoring-api`), the token's `aud` must include it. Keycloak adds an API
+- **Audience.** The token's `aud` must include `keycloak_audience` (for
+  example `gnomonitoring-api`). `azp` says which client obtained a token, not
+  which service it is meant for: without this check, a token the panel obtained
+  for another service would open this API, `/admin/*` included.
+  `keycloak_audience` is required whenever `keycloak_issuer` is set: startup
+  stops without it. Keycloak adds an API
   audience only through an audience mapper on the client: add one on
   `gnomonitoring-panel` (included custom audience `gnomonitoring-api`, access
   token only), check that a fresh panel token carries it, then set the key and
   restart. Set the key before the mapper exists and every Keycloak token gets
   `401`. The audience applies to every client in `keycloak_allowed_clients`:
-  each one needs the same mapper. Empty, `aud` is not checked and startup logs a warning while
-  `keycloak_issuer` is set; `azp` is then the only client boundary.
+  each one needs the same mapper.
 
 ## ⚠️ Realm prerequisite: `clerk_user_id` must not be user-writable
 

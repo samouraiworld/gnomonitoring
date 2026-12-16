@@ -17,7 +17,7 @@ func newVerifier(t *testing.T, realm *kctest.Realm, allowedClients ...string) *k
 	if len(allowedClients) == 0 {
 		allowedClients = []string{keycloakauth.PanelClientID}
 	}
-	return newVerifierWithPolicy(t, realm, keycloakauth.Policy{AllowedClients: allowedClients})
+	return newVerifierWithPolicy(t, realm, keycloakauth.Policy{AllowedClients: allowedClients, Audience: kctest.Audience})
 }
 
 func newVerifierWithPolicy(t *testing.T, realm *kctest.Realm, policy keycloakauth.Policy) *keycloakauth.Verifier {
@@ -45,11 +45,26 @@ func TestNew_RejectsEmptyAllowedClients(t *testing.T) {
 		"blank entries": {"", "  "},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{AllowedClients: clients})
+			_, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{AllowedClients: clients, Audience: kctest.Audience})
 			if !errors.Is(err, keycloakauth.ErrNoAllowedClients) {
 				t.Fatalf("New() error = %v, want ErrNoAllowedClients", err)
 			}
 		})
+	}
+}
+
+// The API audience is required: without it a token the panel obtained for
+// another service would open this API too.
+func TestNew_RejectsBlankAudience(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	for _, audience := range []string{"", "  "} {
+		_, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{
+			AllowedClients: []string{keycloakauth.PanelClientID},
+			Audience:       audience,
+		})
+		if !errors.Is(err, keycloakauth.ErrNoAudience) {
+			t.Errorf("New(audience %q) error = %v, want ErrNoAudience", audience, err)
+		}
 	}
 }
 
@@ -209,11 +224,11 @@ func TestVerifyToken_EnforcesClientAllowlist(t *testing.T) {
 	})
 }
 
-// keycloak_audience, when set, requires the API audience a Keycloak audience
-// mapper adds to the panel's access tokens. Unset, aud is not checked.
+// keycloak_audience requires the API audience a Keycloak audience mapper adds
+// to the panel's access tokens.
 func TestVerifyToken_Audience(t *testing.T) {
 	realm := kctest.NewRealm(t)
-	const api = "gnomonitoring-api"
+	const api = kctest.Audience
 	withAud := newVerifierWithPolicy(t, realm, keycloakauth.Policy{
 		AllowedClients: []string{keycloakauth.PanelClientID},
 		Audience:       " " + api + " ",
@@ -225,11 +240,11 @@ func TestVerifyToken_Audience(t *testing.T) {
 		aud      any
 		wantOK   bool
 	}{
-		{"set: aud lists the API", withAud, []string{"account", api}, true},
-		{"set: aud is the API alone", withAud, api, true},
-		{"set: aud is account only", withAud, "account", false},
-		{"set: aud names another API", withAud, []string{"account", "memba-api"}, false},
-		{"unset: aud is account only", newVerifier(t, realm), "account", true},
+		{"aud lists the API", withAud, []string{"account", api}, true},
+		{"aud is the API alone", withAud, api, true},
+		{"aud is account only", withAud, "account", false},
+		{"aud names another API", withAud, []string{"account", "memba-api"}, false},
+		{"no aud", withAud, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

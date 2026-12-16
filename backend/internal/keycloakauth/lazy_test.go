@@ -21,7 +21,7 @@ func discover(t *testing.T, issuer string) *keycloakauth.LazyVerifier {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	l, err := keycloakauth.Discover(ctx, issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}}, fastBackoff)
+	l, err := keycloakauth.Discover(ctx, issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}, Audience: kctest.Audience}, fastBackoff)
 	require.NoError(t, err)
 	return l
 }
@@ -101,7 +101,7 @@ func TestDiscover_UnreachableKeysAreNotReady(t *testing.T) {
 // An empty or malformed issuer is a configuration mistake no retry can fix.
 func TestDiscover_InvalidIssuerIsAnError(t *testing.T) {
 	for _, issuer := range []string{"  ", "auth.example.com/realms/gno-world", "ftp://auth.example.com", "https://"} {
-		_, err := keycloakauth.Discover(context.Background(), issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}}, fastBackoff)
+		_, err := keycloakauth.Discover(context.Background(), issuer, keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}, Audience: kctest.Audience}, fastBackoff)
 		assert.Error(t, err, "issuer %q", issuer)
 	}
 }
@@ -110,6 +110,13 @@ func TestDiscover_InvalidIssuerIsAnError(t *testing.T) {
 // at once, even for a reachable issuer.
 func TestDiscover_EmptyAllowedClientsIsAnError(t *testing.T) {
 	realm := kctest.NewRealm(t)
-	_, err := keycloakauth.Discover(context.Background(), realm.Issuer, keycloakauth.Policy{}, fastBackoff)
+	_, err := keycloakauth.Discover(context.Background(), realm.Issuer, keycloakauth.Policy{Audience: kctest.Audience}, fastBackoff)
 	assert.ErrorIs(t, err, keycloakauth.ErrNoAllowedClients)
+}
+
+func TestDiscover_BlankAudienceIsAnError(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	_, err := keycloakauth.Discover(context.Background(), realm.Issuer,
+		keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}, Audience: " "}, fastBackoff)
+	assert.ErrorIs(t, err, keycloakauth.ErrNoAudience)
 }

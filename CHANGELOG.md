@@ -27,6 +27,12 @@ Entries are ordered newest-first within each section.
   now `Access-Control-Allow-Origin` is sent only when the request `Origin`
   equals a configured origin (`"*"` only with `dev_mode`), and every response
   carries `Vary: Origin`. A trailing `/` in `allow_origin` is dropped.
+  Keycloak tokens must be access tokens (`typ: Bearer`; an ID token of the
+  panel used to pass) and carry an `azp` (its `aud` no longer stands in for a
+  missing one). New `keycloak_audience`, required whenever `keycloak_issuer`
+  is set (startup stops without it): the token's `aud` must include it, so the
+  realm needs an audience mapper on the panel client first. New `-check-config` flag validates
+  `config.yaml` as startup does, then exits without opening the database.
   Operators: `allow_origin` must list the panel and Memba origins exactly,
   `keycloak_issuer` must be set (https) for the panel. See
   `docs/authentication.md`.

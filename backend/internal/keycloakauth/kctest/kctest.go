@@ -23,6 +23,10 @@ import (
 
 const keyID = "kctest-key"
 
+// Audience is the API audience the realm's audience mapper adds to the panel's
+// access tokens, and the keycloak_audience tests configure.
+const Audience = "gnomonitoring-api"
+
 // Realm is a fake Keycloak realm served over HTTP.
 type Realm struct {
 	// Issuer is the URL to pass to keycloakauth.New.
@@ -197,9 +201,10 @@ func (r *Realm) claims(issuer, subject string, extra map[string]any) map[string]
 	payload := map[string]any{
 		"iss": issuer,
 		"sub": subject,
-		// Keycloak's own shape: aud is "account", and azp names the client the
-		// token was issued to. Tests override azp to exercise the allowlist.
-		"aud": "account",
+		// Keycloak's own shape once the panel client has its audience mapper:
+		// aud is "account" plus the API audience, and azp names the client the
+		// token was issued to. Tests override azp and aud to exercise the checks.
+		"aud": []string{"account", Audience},
 		"azp": "gnomonitoring-panel",
 		// Keycloak sets typ "Bearer" on an access token and "ID" on an ID token.
 		"typ": "Bearer",

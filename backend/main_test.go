@@ -65,6 +65,10 @@ clerk_secret_key: "sk_test...."
 backend_port: "8989"
 keycloak_issuer: "http://auth.samourai.app/realms/gno-world"
 ` + checkConfigChains, 1, "Config error: keycloak_issuer"},
+		"issuer without audience": {`
+backend_port: "8989"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+` + checkConfigChains, 1, "Config error: keycloak_audience is required"},
 		"default_chain with no enabled chain": {`
 backend_port: "8989"
 default_chain: "test12"

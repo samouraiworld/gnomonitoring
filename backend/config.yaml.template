@@ -66,16 +66,16 @@ keycloak_clerk_fallback: true
 keycloak_allowed_clients:
   - "gnomonitoring-panel"
 
-# keycloak_audience, when set, must be one of the "aud" values of every Keycloak
-# token, so a token minted for another service of the realm is refused here.
+# keycloak_audience must be one of the "aud" values of every Keycloak token, so
+# a token minted for another service of the realm is refused here. Required
+# whenever keycloak_issuer is set: startup stops without it.
 # Add an audience mapper to the gnomonitoring-panel client first (Clients →
 # gnomonitoring-panel → Client scopes → gnomonitoring-panel-dedicated → Add
 # mapper → By configuration → Audience; included custom audience
 # "gnomonitoring-api", add to access token on), check a fresh panel token
-# carries it, then set this key and restart. Empty: aud is not checked, and
-# startup logs a warning while keycloak_issuer is set. Every client in
-# keycloak_allowed_clients needs that mapper once this is set.
-keycloak_audience: ""
+# carries it, then set this key and restart. Without the mapper, every Keycloak
+# token gets 401. Every client in keycloak_allowed_clients needs that mapper.
+keycloak_audience: "gnomonitoring-api"
 
 token_telegram_validator: ""
 token_telegram_govdao: ""
