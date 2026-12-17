@@ -9,6 +9,22 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Global quota on wallet-mode creates** — with `user_identity: gno_address`,
+  all wallet addresses together may create at most 200 webhooks and alert
+  contacts per hour; past that the create routes answer
+  `429 {"error":"global_quota_reached"}` (`Retry-After: 600`). The per-address
+  caps alone did not stop one person with many wallets. `clerk_user_id` mode is
+  unchanged.
+- **GovDAO sample sends are budgeted, in every mode** — the sample proposal
+  posted to a new GovDAO webhook is sent only after the webhook is stored, and
+  at most 3 in a row per user (then one per 10 minutes) and 20 in a row for all
+  users (then one per 30 seconds). Past the budget the webhook is still
+  created and the sample is skipped. Create/delete loops can no longer make
+  the server flood Discord or Slack. A failed proposal lookup no longer fails
+  the create.
+- **No database error text in the per-address cap check** — a count failure is
+  logged and the client gets a fixed `Database error`.
+
 - **Wallet-proof user routes behind `user_identity` (default unchanged)** —
   new `user_identity` key: `clerk_user_id` (default, today's behaviour) or
   `gno_address`. With `gno_address`, `/webhooks/*`, `/users`,
@@ -560,6 +576,15 @@ Entries are ordered newest-first within each section.
   realm prerequisite that must be satisfied before the production cutover.
 
 ### Fixed
+
+- **`POST /users` no longer answers 500 when the user's hour report exists** —
+  creating a validator webhook before `POST /users` creates the user's
+  `hour_reports` row; the users insert then failed on it with `500` and left
+  the `users` row behind. The two inserts now share one transaction and an
+  existing hour report is kept. Applies in both `user_identity` modes.
+- **Config reload compares client lists exactly** — `keycloak_allowed_clients`
+  and `keycloak_user_clients` were compared joined with `,`, so `["a,b"]`
+  equalled `["a","b"]`.
 
 - **Realm usage admin caller test no longer depends on the date** —
   `GET /admin/realms/callers` builds its realm usage handler per request,

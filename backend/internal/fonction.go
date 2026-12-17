@@ -418,13 +418,19 @@ func authKeysOf(c *config) authKeys {
 		devMode:        c.DevMode,
 		authProvider:   c.AuthProvider,
 		keycloakIssuer: c.KeycloakIssuer,
-		allowedClients: strings.Join(c.KeycloakAllowedClients, ","),
+		allowedClients: listKey(c.KeycloakAllowedClients),
 		audience:       c.KeycloakAudience,
 		clerkFallback:  c.ClerkFallbackEnabled(),
 		clerkSecretKey: c.ClerkSecretKey,
 		userIdentity:   c.UserIdentity,
-		userClients:    strings.Join(c.KeycloakUserClients, ","),
+		userClients:    listKey(c.KeycloakUserClients),
 	}
+}
+
+// listKey encodes a list of config values for comparison without losing
+// information: strings.Join(list, ",") would make ["a,b"] equal ["a", "b"].
+func listKey(list []string) string {
+	return fmt.Sprintf("%q", list)
 }
 
 // startupAuth holds the auth keys LoadConfig validated.

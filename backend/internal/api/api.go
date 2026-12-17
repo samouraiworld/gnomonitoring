@@ -213,24 +213,11 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		return
 	}
 
-	// Send a sample proposal for the webhook's chain (chain_id is required, see above).
-	chainIDForSample := *webhook.ChainID
-
-	govdaolist, err := database.GetLastGovDaoInfoByChain(db, chainIDForSample)
-	if err != nil {
-		http.Error(w, "error get lastID GovDao: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := internal.SendReportGovdao(chainIDForSample, govdaolist.Id, govdaolist.Title, govdaolist.Url, govdaolist.Tx, webhook.Type, webhook.URL); err != nil {
-		log.Printf("❌ SendReportGovdao: %v", err)
-	}
-
 	// If not exist insert (with chain_id support).
 	err = insertWithinCap(db, webhook.UserID, webhookCap, func(tx *gorm.DB) error {
 		return database.InsertWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, webhook.ChainID, tx)
 	})
-	if errors.Is(err, errCapReached) {
-		writeCapReached(w, webhookCap)
+	if writeInsertWithinCapError(w, err, webhookCap) {
 		return
 	}
 	if err != nil {
@@ -238,6 +225,11 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	// Send a sample proposal for the webhook's chain (chain_id is required,
+	// see above), only once the webhook is stored: a refused or failed create
+	// posts nothing.
+	sendGovdaoSampleBestEffort(db, webhook.UserID, *webhook.ChainID, webhook.Type, webhook.URL)
 
 	w.WriteHeader(http.StatusCreated)
 	w.Write([]byte("Webhook created successfully"))
@@ -392,8 +384,7 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 	err = insertWithinCap(db, webhook.UserID, webhookCap, func(tx *gorm.DB) error {
 		return database.InsertMonitoringWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, chainID, tx)
 	})
-	if errors.Is(err, errCapReached) {
-		writeCapReached(w, webhookCap)
+	if writeInsertWithinCapError(w, err, webhookCap) {
 		return
 	}
 	if err != nil {
@@ -723,8 +714,7 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 	err = insertWithinCap(db, input.UserID, alertContactCap, func(tx *gorm.DB) error {
 		return database.InsertAlertContact(tx, input.UserID, input.Moniker, input.NameContact, input.MentionTag, input.IDwebhook)
 	})
-	if errors.Is(err, errCapReached) {
-		writeCapReached(w, alertContactCap)
+	if writeInsertWithinCapError(w, err, alertContactCap) {
 		return
 	}
 	if err != nil {

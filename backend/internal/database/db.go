@@ -271,11 +271,16 @@ func InsertWalletUser(userID string, db *gorm.DB) error {
 	return insertUser(db, User{UserID: userID})
 }
 
+// insertUser creates the users row and, in the same transaction, the user's
+// hour_reports row unless one exists already: creating a validator webhook
+// before POST /users makes that row first (InsertMonitoringWebhook).
 func insertUser(db *gorm.DB, u User) error {
-	if err := db.Create(&u).Error; err != nil {
-		return err
-	}
-	return createHourReport(db, u.UserID)
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&u).Error; err != nil {
+			return err
+		}
+		return createHourReport(tx, u.UserID)
+	})
 }
 
 // CountUserWebhooks returns how many GovDAO and validator webhooks userID owns.
@@ -284,6 +289,20 @@ func CountUserWebhooks(db *gorm.DB, userID string) (int64, error) {
 	for _, model := range []any{&WebhookGovDAO{}, &WebhookValidator{}} {
 		var n int64
 		if err := db.Model(model).Where("user_id = ?", userID).Count(&n).Error; err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// CountRowsCreatedSince returns how many GovDAO webhooks, validator webhooks
+// and alert contacts were created at or after since, all users together.
+func CountRowsCreatedSince(db *gorm.DB, since time.Time) (int64, error) {
+	var total int64
+	for _, model := range []any{&WebhookGovDAO{}, &WebhookValidator{}, &AlertContact{}} {
+		var n int64
+		if err := db.Model(model).Where("created_at >= ?", since).Count(&n).Error; err != nil {
 			return 0, err
 		}
 		total += n
@@ -371,8 +390,10 @@ func GetHourReport(db *gorm.DB, userID string) (*HourReport, error) {
 	}
 	return &hr, nil
 }
+// createHourReport creates userID's hour_reports row with the default
+// schedule, or leaves the existing row untouched.
 func createHourReport(db *gorm.DB, userID string) error {
-	return db.Create(&HourReport{UserID: userID}).Error
+	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&HourReport{UserID: userID}).Error
 }
 
 // ============================== Alert_contact =============================================

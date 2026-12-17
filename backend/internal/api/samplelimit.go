@@ -1,0 +1,80 @@
+package api
+
+import (
+	"log"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+	"gorm.io/gorm"
+
+	"github.com/samouraiworld/gnomonitoring/backend/internal"
+	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
+)
+
+// Budget of the sample proposal sent to a new GovDAO webhook. Creating,
+// deleting and re-creating a webhook would otherwise make the server post to
+// Discord or Slack once per request; enough of that gets the server's IP
+// rate-limited by Discord, which would delay real alerts. The budget applies
+// in every user_identity mode: per user it allows a few webhooks in a row,
+// and the global bucket bounds many users (or many wallets) together.
+const (
+	samplePerUserBurst = 3
+	samplePerUserEvery = 10 * time.Minute
+	sampleGlobalBurst  = 20
+	sampleGlobalEvery  = 30 * time.Second
+)
+
+// sampleLimiter decides whether a GovDAO sample may be sent now.
+type sampleLimiter struct {
+	perUser      *ipRateLimiter
+	global       *rate.Limiter
+	now          func() time.Time
+	startCleanup sync.Once
+}
+
+// newSampleLimiter builds a sample budget reading the time from now.
+func newSampleLimiter(now func() time.Time) *sampleLimiter {
+	perUser := newIPRateLimiter(1/samplePerUserEvery.Seconds(), samplePerUserBurst, "")
+	perUser.now = now
+	return &sampleLimiter{
+		perUser: perUser,
+		global:  rate.NewLimiter(rate.Every(sampleGlobalEvery), sampleGlobalBurst),
+		now:     now,
+	}
+}
+
+// allow takes one token from userID's bucket, then one from the global
+// bucket, and reports whether both had one.
+func (s *sampleLimiter) allow(userID string) bool {
+	s.startCleanup.Do(func() { s.perUser.startCleanup(rateLimitCleanupInterval) })
+	if _, ok := s.perUser.allow(userID); !ok {
+		return false
+	}
+	return s.global.AllowN(s.now(), 1)
+}
+
+var (
+	// govdaoSamples is the process-wide sample budget.
+	govdaoSamples = newSampleLimiter(time.Now)
+	// sendGovdaoSample posts the sample; tests replace it.
+	sendGovdaoSample = internal.SendReportGovdao
+)
+
+// sendGovdaoSampleBestEffort posts the latest proposal of chainID to a newly
+// created GovDAO webhook, when the sample budget allows it. The webhook
+// exists already, so a skipped or failed sample is only logged.
+func sendGovdaoSampleBestEffort(db *gorm.DB, userID, chainID, typ, url string) {
+	if !govdaoSamples.allow(userID) {
+		log.Printf("[govdao] sample to a new %s webhook on %s skipped: sample budget exhausted", typ, chainID)
+		return
+	}
+	last, err := database.GetLastGovDaoInfoByChain(db, chainID)
+	if err != nil {
+		log.Printf("[govdao] sample for %s: %v", chainID, err)
+		return
+	}
+	if err := sendGovdaoSample(chainID, last.Id, last.Title, last.Url, last.Tx, typ, url); err != nil {
+		log.Printf("❌ SendReportGovdao: %v", err)
+	}
+}
