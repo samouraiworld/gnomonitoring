@@ -77,6 +77,29 @@ keycloak_allowed_clients:
 # token gets 401. Every client in keycloak_allowed_clients needs that mapper.
 keycloak_audience: "gnomonitoring-api"
 
+# user_identity says what the user routes (/webhooks/govdao, /webhooks/validator,
+# /users, /alert-contacts, /usersH) key their rows by:
+# - "clerk_user_id" (default): today's behaviour. Clerk tokens, or Keycloak
+#   tokens from keycloak_allowed_clients resolved through their clerk_user_id
+#   claim. keycloak_user_clients is ignored.
+# - "gno_address" (after the cutover): Keycloak tokens only, with a wallet
+#   proof. The token must come from a client in keycloak_user_clients (azp),
+#   be an access token carrying keycloak_audience, and carry idp "adena" and a
+#   canonical gno_address; rows are keyed by that address. A valid token
+#   without the wallet proof gets 403 {"error":"wallet_proof_required"}.
+#   Requires auth_provider: keycloak and keycloak_clerk_fallback: false.
+#   Per-address rate limit and caps (50 webhooks, 100 alert contacts) apply.
+# Read at startup only. Rollback: set it back to "clerk_user_id" and restart.
+user_identity: "clerk_user_id"
+
+# keycloak_user_clients names the realm clients whose tokens the user routes
+# accept with user_identity "gno_address". Defaults to ["memba-web"]; [] also
+# means that default, a list of blank entries stops startup. Must never hold
+# gnomonitoring-panel, and with "gno_address" must not share a client with
+# keycloak_allowed_clients. Each client needs the keycloak_audience mapper.
+keycloak_user_clients:
+  - "memba-web"
+
 token_telegram_validator: ""
 token_telegram_govdao: ""
 

@@ -51,9 +51,16 @@ var DefaultBackoff = Backoff{Initial: 5 * time.Second, Max: 5 * time.Minute}
 // down with it. Discover instead returns a LazyVerifier that keeps retrying
 // discovery in the background; until it succeeds, authenticated requests get
 // 503 rather than 401, since the token was never actually checked.
+//
+// WithClients returns a view of the same LazyVerifier (same discovery, same
+// keys) that accepts another list of clients: the admin and the user routes
+// share one discovery but not one client list.
 type LazyVerifier struct {
 	issuer   string
-	verifier atomic.Pointer[Verifier]
+	verifier *atomic.Pointer[Verifier]
+	// clients overrides the Verifier's own allowed clients when non-nil (a
+	// view made by WithClients).
+	clients []string
 }
 
 // Discover runs a first OIDC discovery of issuerURL synchronously, so a
@@ -83,7 +90,7 @@ func Discover(ctx context.Context, issuerURL string, policy Policy, backoff Back
 		backoff.Initial = DefaultBackoff.Initial
 	}
 	backoff.Max = max(backoff.Max, backoff.Initial)
-	l := &LazyVerifier{issuer: issuerURL}
+	l := &LazyVerifier{issuer: issuerURL, verifier: new(atomic.Pointer[Verifier])}
 	err := l.attempt(ctx, issuerURL, policy)
 	if err == nil {
 		return l, nil
@@ -160,6 +167,27 @@ func (l *LazyVerifier) retry(ctx context.Context, issuerURL string, policy Polic
 	}
 }
 
+// WithClients returns a LazyVerifier that shares l's discovery and keys but
+// accepts only tokens whose "azp" is in clients, instead of l's
+// Policy.AllowedClients. Every other check (signature, issuer, expiry, typ,
+// audience) is the same. An empty or blank-only clients list is an error
+// (ErrNoAllowedClients).
+func (l *LazyVerifier) WithClients(clients []string) (*LazyVerifier, error) {
+	normalized, err := normalizeAllowedClients(clients)
+	if err != nil {
+		return nil, err
+	}
+	return &LazyVerifier{issuer: l.issuer, verifier: l.verifier, clients: normalized}, nil
+}
+
+// clientsFor returns the client list this LazyVerifier checks with v.
+func (l *LazyVerifier) clientsFor(v *Verifier) []string {
+	if l.clients != nil {
+		return l.clients
+	}
+	return v.allowedClients
+}
+
 // Ready reports whether issuer discovery has succeeded.
 func (l *LazyVerifier) Ready() bool {
 	return l.verifier.Load() != nil
@@ -176,7 +204,7 @@ func (l *LazyVerifier) VerifyToken(ctx context.Context, rawToken string) (*Claim
 		}
 		return nil, errForeignToken
 	}
-	return v.VerifyToken(ctx, rawToken)
+	return v.verifyFor(ctx, rawToken, l.clientsFor(v))
 }
 
 // unverifiedIssuer returns the "iss" claim of a JWT without checking its
@@ -216,6 +244,6 @@ func (l *LazyVerifier) Middleware(next http.Handler) http.Handler {
 			WriteUnavailable(w)
 			return
 		}
-		v.authenticate(w, r, next)
+		v.authenticate(w, r, next, l.clientsFor(v))
 	})
 }

@@ -21,7 +21,9 @@ type middleware func(http.Handler) http.Handler
 type authSetup struct {
 	// general protects the non-admin routes (/webhooks/*, /users,
 	// /alert-contacts, /usersH). In Keycloak mode with the Clerk fallback on,
-	// this accepts either token type — see buildAuthSetup.
+	// this accepts either token type — see buildAuthSetup. With user_identity
+	// gno_address it accepts only wallet-proof Keycloak tokens from
+	// keycloak_user_clients.
 	general middleware
 	// admin protects /admin/*. It accepts Keycloak tokens only, in every
 	// auth_provider mode: the panel is the only caller and it signs in with
@@ -44,6 +46,8 @@ var clerkAPIURL = clerkauth.DefaultAPIURL
 // Clerk session, so auth_provider picks their provider, and in Keycloak mode
 // they may keep accepting Clerk tokens too.
 func buildAuthSetup(ctx context.Context) (*authSetup, error) {
+	walletIdentityMode.Store(internal.Config.WalletIdentity())
+
 	// Clerk is needed whenever any Clerk path can still run: in Clerk mode, and
 	// in Keycloak mode while the general-route fallback is on. Built
 	// unconditionally; it makes no request before the first Clerk token.
@@ -81,6 +85,17 @@ func buildAuthSetup(ctx context.Context) (*authSetup, error) {
 		return nil, errors.New("keycloak_issuer is required when auth_provider is keycloak")
 	}
 
+	if internal.Config.WalletIdentity() {
+		general, err := walletUserRoutes(verifier, internal.Config.KeycloakUserClients)
+		if err != nil {
+			return nil, err
+		}
+		setup.general = general
+		log.Printf("[auth] user routes accept wallet-proof Keycloak tokens only (user_identity %q, clients %q)",
+			internal.Config.UserIdentity, internal.Config.KeycloakUserClients)
+		return setup, nil
+	}
+
 	setup.general = verifier.Middleware
 	if internal.Config.ClerkFallbackEnabled() {
 		if internal.Config.ClerkSecretKey == "" {
@@ -93,6 +108,23 @@ func buildAuthSetup(ctx context.Context) (*authSetup, error) {
 		log.Printf("[auth] general routes accept Keycloak tokens only (Clerk fallback disabled)")
 	}
 	return setup, nil
+}
+
+// walletUserRoutes builds the user-route protection of user_identity
+// gno_address: a Keycloak token from one of userClients (same discovery and
+// checks as /admin/*, another client list), then the wallet proof, then the
+// per-address rate limit. No Clerk fallback: a Clerk token cannot carry a
+// wallet proof.
+func walletUserRoutes(verifier *keycloakauth.LazyVerifier, userClients []string) (middleware, error) {
+	userVerifier, err := verifier.WithClients(userClients)
+	if err != nil {
+		return nil, err
+	}
+	limiter := newUserRateLimiter()
+	limiter.startCleanup(rateLimitCleanupInterval)
+	return func(next http.Handler) http.Handler {
+		return userVerifier.Middleware(walletProofMiddleware(limiter.middleware(next)))
+	}, nil
 }
 
 // adminUnavailable guards /admin/* when no keycloak_issuer is configured: the

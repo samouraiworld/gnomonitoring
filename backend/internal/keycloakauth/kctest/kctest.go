@@ -147,6 +147,26 @@ func (r *Realm) TokenSignedByStranger(t *testing.T, subject string) string {
 	return r.token(t, signer, r.Issuer, subject, nil)
 }
 
+// ForeignIssuerToken mints a token from another issuer signed with that
+// issuer's own key (one this realm does not publish), with extra merged on top:
+// e.g. the ID token an upstream identity provider gives Keycloak, presented to
+// this backend directly.
+func (r *Realm) ForeignIssuerToken(t *testing.T, issuer, subject string, extra map[string]any) string {
+	t.Helper()
+	foreignKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("kctest: generate foreign key: %v", err)
+	}
+	signer, err := jose.NewSigner(
+		jose.SigningKey{Algorithm: jose.RS256, Key: foreignKey},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), "foreign-key"),
+	)
+	if err != nil {
+		t.Fatalf("kctest: new foreign signer: %v", err)
+	}
+	return r.token(t, signer, issuer, subject, extra)
+}
+
 // HMACToken mints a token for this realm's issuer signed with HS256, keyed by
 // the realm's public modulus: the algorithm-confusion attack, where a verifier
 // that trusts the header's "alg" checks an HMAC with public key material.

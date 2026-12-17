@@ -133,7 +133,18 @@ type config struct {
 	// KeycloakAudience must be one of the "aud" values of every Keycloak token
 	// (e.g. "gnomonitoring-api", added by an audience mapper on the
 	// gnomonitoring-panel client). Required whenever keycloak_issuer is set.
-	KeycloakAudience       string                  `yaml:"keycloak_audience"`
+	KeycloakAudience string `yaml:"keycloak_audience"`
+	// UserIdentity says what the user routes (/webhooks/*, /users, /usersH,
+	// /alert-contacts) key their rows by: "clerk_user_id" (default, today's
+	// behaviour) or "gno_address" (after the cutover: Keycloak tokens with a
+	// wallet proof only, rows keyed by the proven gno address). Read once at
+	// startup; see internal/api/walletproof.go.
+	UserIdentity string `yaml:"user_identity"`
+	// KeycloakUserClients names the realm clients whose tokens the user routes
+	// accept when UserIdentity is "gno_address" (checked against azp). Ignored
+	// in "clerk_user_id" mode. Absent or []: ["memba-web"]. Never holds the
+	// panel client: /admin/* is the panel's, user routes are the apps'.
+	KeycloakUserClients    []string                `yaml:"keycloak_user_clients"`
 	DevMode                bool                    `yaml:"dev_mode"`
 	TokenTelegramValidator string                  `yaml:"token_telegram_validator"`
 	TokenTelegramGovdao    string                  `yaml:"token_telegram_govdao"`
@@ -157,6 +168,18 @@ type config struct {
 	AllowedOrigins []string `yaml:"-"`
 }
 
+// Supported user_identity values.
+const (
+	UserIdentityClerkUserID = "clerk_user_id"
+	UserIdentityGnoAddress  = "gno_address"
+)
+
+// WalletIdentity reports whether the user routes require a wallet proof and
+// key rows by the proven gno address (user_identity: gno_address).
+func (c *config) WalletIdentity() bool {
+	return c.UserIdentity == UserIdentityGnoAddress
+}
+
 // Supported auth_provider values.
 const (
 	AuthProviderClerk    = "clerk"
@@ -175,6 +198,20 @@ func (c *config) ClerkFallbackEnabled() bool {
 // Literal rather than keycloakauth.PanelClientID: this package is the config
 // root and must not depend on a consumer of its config.
 var defaultKeycloakAllowedClients = []string{"gnomonitoring-panel"}
+
+// defaultKeycloakUserClients is used when keycloak_user_clients is absent.
+var defaultKeycloakUserClients = []string{"memba-web"}
+
+// trimClients trims the entries of clients and drops blank ones.
+func trimClients(clients []string) []string {
+	out := make([]string, 0, len(clients))
+	for _, id := range clients {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
 
 // validateAuthConfig checks the authentication keys of c and fills their
 // defaults. It returns an error for any setting that must stop startup.
@@ -236,12 +273,7 @@ func validateAuthConfig(c *config) error {
 		}
 		c.KeycloakAllowedClients = slices.Clone(defaultKeycloakAllowedClients)
 	}
-	clients := make([]string, 0, len(c.KeycloakAllowedClients))
-	for _, id := range c.KeycloakAllowedClients {
-		if id = strings.TrimSpace(id); id != "" {
-			clients = append(clients, id)
-		}
-	}
+	clients := trimClients(c.KeycloakAllowedClients)
 	if len(clients) == 0 {
 		return fmt.Errorf("keycloak_allowed_clients holds only blank entries: list the realm clients "+
 			"whose tokens are accepted, e.g. %q, or remove the key to use that default", defaultKeycloakAllowedClients)
@@ -253,6 +285,64 @@ func validateAuthConfig(c *config) error {
 		// for memba, so it must be an explicit opt-out.
 		enabled := true
 		c.KeycloakClerkFallback = &enabled
+	}
+	return validateUserIdentity(c)
+}
+
+// validateUserIdentity checks user_identity and keycloak_user_clients and fills
+// their defaults. Called by validateAuthConfig after the other auth keys are
+// normalized.
+func validateUserIdentity(c *config) error {
+	c.UserIdentity = strings.TrimSpace(c.UserIdentity)
+	if c.UserIdentity == "" {
+		c.UserIdentity = UserIdentityClerkUserID
+	}
+	switch c.UserIdentity {
+	case UserIdentityClerkUserID, UserIdentityGnoAddress:
+	default:
+		return fmt.Errorf("user_identity must be %q or %q, got %q",
+			UserIdentityClerkUserID, UserIdentityGnoAddress, c.UserIdentity)
+	}
+
+	// Same rule as keycloak_allowed_clients: absent or [] is the default,
+	// blank-only is a mistake. Checked in both modes so a bad list is found
+	// before the cutover flips the flag, not during it.
+	if len(c.KeycloakUserClients) == 0 {
+		c.KeycloakUserClients = slices.Clone(defaultKeycloakUserClients)
+	}
+	userClients := trimClients(c.KeycloakUserClients)
+	if len(userClients) == 0 {
+		return fmt.Errorf("keycloak_user_clients holds only blank entries: list the realm clients "+
+			"whose tokens the user routes accept, e.g. %q, or remove the key to use that default", defaultKeycloakUserClients)
+	}
+	c.KeycloakUserClients = userClients
+	// The panel signs in admins: its tokens carry the panel's admin role and
+	// must never open the user routes, which key rows by a wallet address.
+	for _, panel := range defaultKeycloakAllowedClients {
+		if slices.Contains(c.KeycloakUserClients, panel) {
+			return fmt.Errorf("keycloak_user_clients must not contain %q: that client is for /admin/* only", panel)
+		}
+	}
+
+	if !c.WalletIdentity() {
+		return nil
+	}
+	if c.AuthProvider != AuthProviderKeycloak {
+		return fmt.Errorf("user_identity %q requires auth_provider %q, got %q",
+			UserIdentityGnoAddress, AuthProviderKeycloak, c.AuthProvider)
+	}
+	// A wallet proof is a Keycloak claim; a Clerk token cannot carry one, so
+	// the fallback would only let non-wallet sessions in. Default on, so it
+	// must be turned off explicitly.
+	if c.ClerkFallbackEnabled() {
+		return fmt.Errorf("user_identity %q requires keycloak_clerk_fallback: false "+
+			"(the user routes then accept wallet-proof Keycloak tokens only)", UserIdentityGnoAddress)
+	}
+	for _, id := range c.KeycloakUserClients {
+		if slices.Contains(c.KeycloakAllowedClients, id) {
+			return fmt.Errorf("client %q is in both keycloak_allowed_clients and keycloak_user_clients: "+
+				"with user_identity %q, list admin clients and user clients apart", id, UserIdentityGnoAddress)
+		}
 	}
 	return nil
 }
@@ -319,6 +409,8 @@ type authKeys struct {
 	audience       string
 	clerkFallback  bool
 	clerkSecretKey string
+	userIdentity   string
+	userClients    string
 }
 
 func authKeysOf(c *config) authKeys {
@@ -330,6 +422,8 @@ func authKeysOf(c *config) authKeys {
 		audience:       c.KeycloakAudience,
 		clerkFallback:  c.ClerkFallbackEnabled(),
 		clerkSecretKey: c.ClerkSecretKey,
+		userIdentity:   c.UserIdentity,
+		userClients:    strings.Join(c.KeycloakUserClients, ","),
 	}
 }
 
@@ -506,8 +600,8 @@ func ReloadConfig() error {
 		return fmt.Errorf("ReloadConfig: %w", err)
 	}
 	if authKeysOf(&newCfg) != startupAuth {
-		return fmt.Errorf("ReloadConfig: dev_mode, auth_provider, keycloak_*, or clerk_secret_key changed; " +
-			"they apply only at startup: restart the backend instead")
+		return fmt.Errorf("ReloadConfig: dev_mode, auth_provider, keycloak_*, clerk_secret_key, " +
+			"user_identity or keycloak_user_clients changed; they apply only at startup: restart the backend instead")
 	}
 	newCfg.AllowedOrigins = parseAllowedOrigins(newCfg.AllowOrigin)
 	if err := validateAllowedOrigins(&newCfg); err != nil {

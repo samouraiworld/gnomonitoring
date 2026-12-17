@@ -120,3 +120,38 @@ func TestDiscover_BlankAudienceIsAnError(t *testing.T) {
 		keycloakauth.Policy{AllowedClients: []string{keycloakauth.PanelClientID}, Audience: " "}, fastBackoff)
 	assert.ErrorIs(t, err, keycloakauth.ErrNoAudience)
 }
+
+// WithClients shares the discovery (and its readiness) of the LazyVerifier it
+// comes from, but checks azp against its own list; the original keeps its own.
+func TestLazyVerifier_WithClients(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	panelToken := realm.Token(t, "kc-sub-1", nil)
+	membaToken := realm.Token(t, "kc-sub-1", map[string]any{"azp": "memba-web"})
+	realm.SetDown(true)
+
+	admin := discover(t, realm.Issuer)
+	users, err := admin.WithClients([]string{" memba-web ", ""})
+	require.NoError(t, err)
+
+	require.False(t, users.Ready())
+	assert.Equal(t, http.StatusServiceUnavailable, serve(users, membaToken).Code)
+
+	realm.SetDown(false)
+	require.Eventually(t, admin.Ready, 5*time.Second, 5*time.Millisecond)
+	assert.True(t, users.Ready(), "one discovery serves both")
+
+	assert.Equal(t, http.StatusOK, serve(admin, panelToken).Code)
+	assert.Equal(t, http.StatusUnauthorized, serve(admin, membaToken).Code)
+	assert.Equal(t, http.StatusOK, serve(users, membaToken).Code)
+	assert.Equal(t, http.StatusUnauthorized, serve(users, panelToken).Code)
+	claims, err := users.VerifyToken(context.Background(), membaToken)
+	require.NoError(t, err)
+	assert.Equal(t, "memba-web", claims.AuthorizedParty)
+	_, err = users.VerifyToken(context.Background(), panelToken)
+	require.Error(t, err)
+
+	for _, empty := range [][]string{nil, {}, {" ", ""}} {
+		_, err := admin.WithClients(empty)
+		assert.ErrorIs(t, err, keycloakauth.ErrNoAllowedClients)
+	}
+}

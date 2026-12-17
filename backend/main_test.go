@@ -69,6 +69,34 @@ keycloak_issuer: "http://auth.samourai.app/realms/gno-world"
 backend_port: "8989"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
 ` + checkConfigChains, 1, "Config error: keycloak_audience is required"},
+		"wallet identity after the cutover": {`
+backend_port: "8989"
+allow_origin: "https://memba.club"
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
+keycloak_clerk_fallback: false
+user_identity: "gno_address"
+keycloak_user_clients: ["memba-web"]
+database:
+  host: "127.0.0.1"
+  port: 1
+` + checkConfigChains, 0, "config.yaml is valid"},
+		"wallet identity with the Clerk fallback on": {`
+backend_port: "8989"
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"
+user_identity: "gno_address"
+` + checkConfigChains, 1, "Config error: user_identity \"gno_address\" requires keycloak_clerk_fallback: false"},
+		"panel client in keycloak_user_clients": {`
+backend_port: "8989"
+keycloak_user_clients: ["memba-web", "gnomonitoring-panel"]
+` + checkConfigChains, 1, "Config error: keycloak_user_clients must not contain"},
+		"unknown user_identity": {`
+backend_port: "8989"
+user_identity: "sub"
+` + checkConfigChains, 1, "Config error: user_identity must be"},
 		"default_chain with no enabled chain": {`
 backend_port: "8989"
 default_chain: "test12"

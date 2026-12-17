@@ -259,16 +259,40 @@ func GetUserWebhookChains(db *gorm.DB, userID string) ([]string, error) {
 // ============================== USERS ===================================================
 
 func InsertUser(userID, email, name string, db *gorm.DB) error {
-	u := User{
-		UserID: userID,
-		Email:  email,
-		Name:   name,
-	}
-	err := db.Create(&u).Error
-	if err != nil {
+	return insertUser(db, User{UserID: userID, Email: &email, Name: &name})
+}
+
+// InsertWalletUser creates the users row of a wallet user (user_identity
+// gno_address): keyed by the gno address, with no email and no name.
+func InsertWalletUser(userID string, db *gorm.DB) error {
+	return insertUser(db, User{UserID: userID})
+}
+
+func insertUser(db *gorm.DB, u User) error {
+	if err := db.Create(&u).Error; err != nil {
 		return err
 	}
-	return createHourReport(db, userID)
+	return createHourReport(db, u.UserID)
+}
+
+// CountUserWebhooks returns how many GovDAO and validator webhooks userID owns.
+func CountUserWebhooks(db *gorm.DB, userID string) (int64, error) {
+	var total int64
+	for _, model := range []any{&WebhookGovDAO{}, &WebhookValidator{}} {
+		var n int64
+		if err := db.Model(model).Where("user_id = ?", userID).Count(&n).Error; err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// CountUserAlertContacts returns how many alert contacts userID owns.
+func CountUserAlertContacts(db *gorm.DB, userID string) (int64, error) {
+	var n int64
+	err := db.Model(&AlertContact{}).Where("user_id = ?", userID).Count(&n).Error
+	return n, err
 }
 func DeleteUser(userID string, db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {

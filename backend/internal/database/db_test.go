@@ -20,7 +20,7 @@ func TestInsertAndGetUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserById failed: %v", err)
 	}
-	if user == nil || user.Email != "test@example.com" {
+	if user == nil || user.Email == nil || *user.Email != "test@example.com" {
 		t.Errorf("Unexpected user result: %+v", user)
 	}
 }
@@ -62,7 +62,7 @@ func TestUpdateUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserById failed: %v", err)
 	}
-	if user.Name != "UpdatedName" || user.Email != "new@example.com" {
+	if user.Name == nil || *user.Name != "UpdatedName" || user.Email == nil || *user.Email != "new@example.com" {
 		t.Errorf("User not updated correctly: %+v", user)
 	}
 }

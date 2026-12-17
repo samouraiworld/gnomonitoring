@@ -104,6 +104,16 @@ func authUserIDFromContext(r *http.Request) (string, error) {
 		return "local-dev-user", nil
 	}
 
+	// user_identity gno_address: the user id is the address the wallet proof
+	// guard proved, and nothing else. A request that reached a handler
+	// without passing the guard has no user id.
+	if walletIdentityMode.Load() {
+		if addr, ok := walletAddressFromContext(r.Context()); ok {
+			return addr, nil
+		}
+		return "", fmt.Errorf("unauthorized: missing wallet proof")
+	}
+
 	if kcClaims, ok := keycloakauth.ClaimsFromContext(r.Context()); ok {
 		return kcClaims.EffectiveUserID(), nil
 	}
@@ -197,6 +207,9 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		// webhook exist → return 409
 		w.WriteHeader(http.StatusConflict)
 		w.Write([]byte("Webhook already exists"))
+		return
+	}
+	if webhookCapReached(w, db, webhook.UserID) {
 		return
 	}
 
@@ -369,6 +382,9 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 		w.Write([]byte("Webhook already exists"))
 		return
 	}
+	if webhookCapReached(w, db, webhook.UserID) {
+		return
+	}
 
 	// ✅ If not exist insert
 	err = database.InsertMonitoringWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, chainID, db)
@@ -447,7 +463,10 @@ func UpdateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 func CreateUserhandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	EnableCORS(w, r)
 
-	var users database.User
+	var users struct {
+		Name  string `json:"name"`
+		Email string `json:"email"`
+	}
 	err := json.NewDecoder(r.Body).Decode(&users)
 	if err != nil {
 		http.Error(w, "Invalid JSON body: "+err.Error(), http.StatusBadRequest)
@@ -478,7 +497,13 @@ func CreateUserhandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 
 	// Insertion
-	err = database.InsertUser(userID, users.Email, users.Name, db)
+	if walletIdentityMode.Load() {
+		// Wallet users give gnomonitoring no email and no name: whatever the
+		// body holds is ignored.
+		err = database.InsertWalletUser(userID, db)
+	} else {
+		err = database.InsertUser(userID, users.Email, users.Name, db)
+	}
 	if err != nil {
 		http.Error(w, "Insert error: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -557,6 +582,11 @@ func UpdateUserHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		return
 	}
 
+	if walletIdentityMode.Load() {
+		// Nothing to update: a wallet user has no email and no name here.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	err = database.UpdateUser(db, user.Name, user.Email, userID)
 	if err != nil {
 		http.Error(w, "Failed to update user: "+err.Error(), http.StatusInternalServerError)
@@ -677,6 +707,9 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		}
 	}
 
+	if alertContactCapReached(w, db, input.UserID) {
+		return
+	}
 	err = database.InsertAlertContact(db, input.UserID, input.Moniker, input.NameContact, input.MentionTag, input.IDwebhook)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to insert alert contact: %v", err), http.StatusInternalServerError)
@@ -1400,113 +1433,8 @@ func StartWebhookAPI(db *gorm.DB) {
 	// ====================== Admin routes ===================================
 	registerAdminRoutes(mux, db, auth)
 
-	// Create handler wrapper function
-	webhookGovDAOHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			ListWebhooksHandler(w, r, db)
-		case http.MethodPost:
-			CreateWebhookHandler(w, r, db)
-		case http.MethodPut:
-			UpdateWebhookHandler(w, r, db)
-		case http.MethodDelete:
-			DeleteWebhookHandler(w, r, db)
-		case http.MethodOptions:
-			EnableCORS(w, r)
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		}
-	})
-
-	webhookValidatorHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			ListMonitoringWebhooksHandler(w, r, db)
-		case http.MethodPost:
-			CreateMonitoringWebhookHandler(w, r, db)
-		case http.MethodPut:
-			UpdateMonitoringWebhookHandler(w, r, db)
-		case http.MethodDelete:
-			DeleteMonitoringWebhookHandler(w, r, db)
-		case http.MethodOptions:
-			EnableCORS(w, r)
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		}
-	})
-
-	userHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			GetUserHandler(w, r, db)
-		case http.MethodDelete:
-			DeleteUserHandler(w, r, db)
-		case http.MethodPut:
-			UpdateUserHandler(w, r, db)
-		case http.MethodPost:
-			CreateUserhandler(w, r, db)
-		case http.MethodOptions:
-			EnableCORS(w, r)
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		}
-	})
-
-	alertContactsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodPost:
-			InsertAlertContactHandler(w, r, db)
-		case http.MethodGet:
-			GetAlertContactsHandler(w, r, db)
-		case http.MethodPut:
-			UpdateAlertContactHandler(w, r, db)
-		case http.MethodDelete:
-			DeleteAlertContactHandler(w, r, db)
-		case http.MethodOptions:
-			EnableCORS(w, r)
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		}
-	})
-
-	usersHHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodPut:
-			UpdateReportHourHandler(w, r, db)
-		case http.MethodGet:
-			GetReportHourHandler(w, r, db)
-		case http.MethodOptions:
-			EnableCORS(w, r)
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		}
-	})
-
-	if internal.Config.DevMode {
-		// In development mode, don't protect these routes at all
-		mux.Handle("/webhooks/govdao", webhookGovDAOHandler)
-		mux.Handle("/webhooks/validator", webhookValidatorHandler)
-		mux.Handle("/users", userHandler)
-		mux.Handle("/alert-contacts", alertContactsHandler)
-		mux.Handle("/usersH", usersHHandler)
-	} else {
-		// In production mode, protect with the configured provider.
-		// CORS headers (and OPTIONS preflight short-circuit) must be applied
-		// before the auth check, since RequireHeaderAuthorization (and the
-		// Keycloak middleware, which mirrors it) reject preflight requests and
-		// would otherwise prevent EnableCORS from ever running.
-		protected := auth.general
-		mux.Handle("/webhooks/govdao", corsThenAuth(webhookGovDAOHandler, protected))
-		mux.Handle("/webhooks/validator", corsThenAuth(webhookValidatorHandler, protected))
-		mux.Handle("/users", corsThenAuth(userHandler, protected))
-		mux.Handle("/alert-contacts", corsThenAuth(alertContactsHandler, protected))
-		mux.Handle("/usersH", corsThenAuth(usersHHandler, protected))
-	}
+	// ====================== User routes ====================================
+	registerUserRoutes(mux, db, auth)
 
 	// ====================== Dashboard =================
 	// Unauthenticated routes, rate-limited per client IP: several of them run
@@ -1712,4 +1640,140 @@ func StartWebhookAPI(db *gorm.DB) {
 		log.Fatalf("Failed to start HTTP server: %v", err)
 	}
 
+}
+
+// userRoutePaths are the routes that hold a user's own rows, keyed by the user
+// id (authUserIDFromContext). They are all protected by authSetup.general: with
+// user_identity gno_address, that is the wallet proof guard. A new route that
+// keys data by a user or a wallet belongs here (registerUserRoutes checks the
+// list against its handlers, and the tests check every path is guarded).
+var userRoutePaths = []string{
+	"/webhooks/govdao",
+	"/webhooks/validator",
+	"/users",
+	"/alert-contacts",
+	"/usersH",
+}
+
+// registerUserRoutes registers the user routes on mux, behind auth.general
+// (no protection in dev_mode).
+func registerUserRoutes(mux *http.ServeMux, db *gorm.DB, auth *authSetup) {
+	// Create handler wrapper function
+	webhookGovDAOHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			ListWebhooksHandler(w, r, db)
+		case http.MethodPost:
+			CreateWebhookHandler(w, r, db)
+		case http.MethodPut:
+			UpdateWebhookHandler(w, r, db)
+		case http.MethodDelete:
+			DeleteWebhookHandler(w, r, db)
+		case http.MethodOptions:
+			EnableCORS(w, r)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
+	webhookValidatorHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			ListMonitoringWebhooksHandler(w, r, db)
+		case http.MethodPost:
+			CreateMonitoringWebhookHandler(w, r, db)
+		case http.MethodPut:
+			UpdateMonitoringWebhookHandler(w, r, db)
+		case http.MethodDelete:
+			DeleteMonitoringWebhookHandler(w, r, db)
+		case http.MethodOptions:
+			EnableCORS(w, r)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
+	userHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			GetUserHandler(w, r, db)
+		case http.MethodDelete:
+			DeleteUserHandler(w, r, db)
+		case http.MethodPut:
+			UpdateUserHandler(w, r, db)
+		case http.MethodPost:
+			CreateUserhandler(w, r, db)
+		case http.MethodOptions:
+			EnableCORS(w, r)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
+	alertContactsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			InsertAlertContactHandler(w, r, db)
+		case http.MethodGet:
+			GetAlertContactsHandler(w, r, db)
+		case http.MethodPut:
+			UpdateAlertContactHandler(w, r, db)
+		case http.MethodDelete:
+			DeleteAlertContactHandler(w, r, db)
+		case http.MethodOptions:
+			EnableCORS(w, r)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
+	usersHHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			UpdateReportHourHandler(w, r, db)
+		case http.MethodGet:
+			GetReportHourHandler(w, r, db)
+		case http.MethodOptions:
+			EnableCORS(w, r)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+
+	handlers := map[string]http.Handler{
+		"/webhooks/govdao":    webhookGovDAOHandler,
+		"/webhooks/validator": webhookValidatorHandler,
+		"/users":              userHandler,
+		"/alert-contacts":     alertContactsHandler,
+		"/usersH":             usersHHandler,
+	}
+	if len(handlers) != len(userRoutePaths) {
+		panic("registerUserRoutes: userRoutePaths is out of date")
+	}
+	for _, path := range userRoutePaths {
+		if handlers[path] == nil {
+			panic("registerUserRoutes: no handler for " + path)
+		}
+	}
+
+	if internal.Config.DevMode {
+		// In development mode, don't protect these routes at all
+		for path, h := range handlers {
+			mux.Handle(path, h)
+		}
+	} else {
+		// In production mode, protect with the configured provider.
+		// CORS headers (and OPTIONS preflight short-circuit) must be applied
+		// before the auth check, since RequireHeaderAuthorization (and the
+		// Keycloak middleware, which mirrors it) reject preflight requests and
+		// would otherwise prevent EnableCORS from ever running.
+		for path, h := range handlers {
+			mux.Handle(path, corsThenAuth(h, auth.general))
+		}
+	}
 }
