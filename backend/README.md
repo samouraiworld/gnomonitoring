@@ -372,6 +372,19 @@ keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
 keycloak_audience: "gnomonitoring-api"   # required with keycloak_issuer
 keycloak_clerk_fallback: true             # keep accepting memba/gnolove Clerk tokens
 clerk_secret_key: "sk_live_your_key"      # still required while the fallback is on
+user_identity: "clerk_user_id"            # default; user routes keyed as today
+```
+
+**For Production (Keycloak, wallet identity, after the cutover):**
+```yaml
+dev_mode: false
+auth_provider: "keycloak"
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"   # user clients need this audience mapper too
+keycloak_allowed_clients: ["gnomonitoring-panel"]  # /admin/* only
+keycloak_clerk_fallback: false            # required with gno_address
+user_identity: "gno_address"              # user routes need a wallet proof (idp adena + gno_address)
+keycloak_user_clients: ["memba-web"]      # clients accepted on the user routes
 ```
 
 See [docs/authentication.md](../docs/authentication.md) for the admin-role model

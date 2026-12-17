@@ -57,10 +57,14 @@ type ParticipationRate struct {
 	ParticipationRate float64 `json:"participationRate"`
 }
 
+// User is one alerts account. Name and Email are nil for a wallet user
+// (user_identity gno_address): wallet users never give gnomonitoring an email.
+// Both columns are nullable (ApplyUsersNullableIdentityMigration); a non-NULL
+// email stays unique.
 type User struct {
 	UserID    string    `gorm:"primaryKey;column:user_id" json:"user_id"`
-	Name      string    `gorm:"column:nameuser;not null" json:"name"`
-	Email     string    `gorm:"uniqueIndex;not null" json:"email"`
+	Name      *string   `gorm:"column:nameuser" json:"name"`
+	Email     *string   `gorm:"column:email;uniqueIndex" json:"email"`
 	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
 }
 type HourReport struct {
@@ -199,6 +203,33 @@ type FirstSeenMetrics struct {
 type AdminConfig struct {
 	Key   string `gorm:"primaryKey;column:key"`
 	Value string `gorm:"column:value;not null"`
+}
+
+// ApplyUsersNullableIdentityMigration makes users.email and users.nameuser
+// nullable, so wallet users, who give no email and no name, can be stored with
+// NULL. The unique index on users.email is kept: Postgres treats NULLs as
+// distinct, so any number of wallet users fit, and two accounts still cannot
+// share a non-NULL email. Explicit because GORM AutoMigrate is not relied on
+// for NOT NULL. Idempotent: a column already nullable is not altered, so a
+// restart takes no ACCESS EXCLUSIVE lock on users.
+func ApplyUsersNullableIdentityMigration(db *gorm.DB) error {
+	for _, column := range []string{"email", "nameuser"} {
+		var nullable string
+		err := db.Raw(`
+			SELECT is_nullable FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = ?`, column).
+			Scan(&nullable).Error
+		if err != nil {
+			return fmt.Errorf("users.%s nullability check: %w", column, err)
+		}
+		if nullable == "YES" {
+			continue
+		}
+		if err := db.Exec(`ALTER TABLE users ALTER COLUMN ` + column + ` DROP NOT NULL`).Error; err != nil {
+			return fmt.Errorf("users.%s drop not null: %w", column, err)
+		}
+	}
+	return nil
 }
 
 // ApplyMultiChainMigrations adds chain_id columns to existing tables when upgrading
@@ -503,6 +534,10 @@ func InitDB(dsn string) (*gorm.DB, error) {
 
 	if err := ApplyMultiChainMigrations(db); err != nil {
 		return nil, fmt.Errorf("ApplyMultiChainMigrations: %w", err)
+	}
+
+	if err := ApplyUsersNullableIdentityMigration(db); err != nil {
+		return nil, fmt.Errorf("ApplyUsersNullableIdentityMigration: %w", err)
 	}
 
 	if err := ApplyTelegramChainIDMigration(db); err != nil {

@@ -55,6 +55,14 @@ type Claims struct {
 	// AuthorizedParty is the OIDC "azp" claim: the client the token was
 	// actually issued to. Keycloak always sets it on an access token.
 	AuthorizedParty string `json:"azp"`
+	// IdentityProvider is the "idp" claim: the identity provider of the
+	// current Keycloak login session (user session note identity_provider),
+	// "adena" after a wallet login. Empty for a password session.
+	IdentityProvider LenientString `json:"idp"`
+	// GnoAddress is the "gno_address" claim: the user attribute only the
+	// Adena identity provider mapper writes. Alone it is never a proof: a
+	// Google session of a linked user carries it too (see api.requireWalletProof).
+	GnoAddress LenientString `json:"gno_address"`
 	// Audience is the "aud" claim: the services the token is meant for.
 	// Keycloak sets "account" unless an audience mapper adds more; it is
 	// checked only against keycloak_audience (Policy.Audience).
@@ -63,6 +71,23 @@ type Claims struct {
 	// NOT consulted by IsAdmin: see PanelClientID.
 	RealmAccess    ClientRoles            `json:"realm_access"`
 	ResourceAccess map[string]ClientRoles `json:"resource_access"`
+}
+
+// LenientString decodes a claim that should be a JSON string. Any other JSON
+// value (array, number, object, null) decodes to "" instead of failing: the
+// wallet claims are read on every token, /admin/* included, so a realm mapper
+// set to multivalued or JSON must make the wallet proof fail (403), not every
+// token of the realm (401).
+type LenientString string
+
+func (s *LenientString) UnmarshalJSON(data []byte) error {
+	var v string
+	if json.Unmarshal(data, &v) != nil {
+		*s = ""
+		return nil
+	}
+	*s = LenientString(v)
+	return nil
 }
 
 // audience decodes the "aud" claim, which JWT permits to be either a single
@@ -180,18 +205,22 @@ func New(ctx context.Context, issuerURL string, policy Policy) (*Verifier, error
 // "azp" to the client that obtained the token, on every access token. "aud"
 // names the services the token is meant for, not the client that obtained it,
 // so it never stands in for a missing azp: such a token is refused.
-func (v *Verifier) checkAllowedClient(c *Claims) error {
-	if len(v.allowedClients) == 0 {
-		// Unreachable through New; fail closed if a zero Verifier is ever used.
+//
+// clients is the list to check against: the Verifier's own allowedClients, or
+// the list of a ClientView (LazyVerifier.WithClients).
+func checkAllowedClient(c *Claims, clients []string) error {
+	if len(clients) == 0 {
+		// Unreachable through New and WithClients; fail closed if a zero
+		// Verifier or view is ever used.
 		return fmt.Errorf("keycloakauth: no allowed clients configured")
 	}
 	if c.AuthorizedParty == "" {
 		return fmt.Errorf("keycloakauth: token has no azp claim")
 	}
-	if slices.Contains(v.allowedClients, c.AuthorizedParty) {
+	if slices.Contains(clients, c.AuthorizedParty) {
 		return nil
 	}
-	return fmt.Errorf("keycloakauth: token issued to client %q, which is not in keycloak_allowed_clients", c.AuthorizedParty)
+	return fmt.Errorf("keycloakauth: token issued to client %q, which is not in the accepted clients %q", c.AuthorizedParty, clients)
 }
 
 // checkAudience requires the configured audience among the token's "aud"
@@ -237,6 +266,11 @@ func normalizeAllowedClients(clients []string) ([]string, error) {
 // It returns the decoded claims. It writes nothing and is the primitive the
 // dual-accept middleware needs in order to fall back to Clerk on failure.
 func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (*Claims, error) {
+	return v.verifyFor(ctx, rawToken, v.allowedClients)
+}
+
+// verifyFor is VerifyToken with the accepted clients given by the caller.
+func (v *Verifier) verifyFor(ctx context.Context, rawToken string, clients []string) (*Claims, error) {
 	idToken, err := v.verifier.Verify(ctx, rawToken)
 	if err != nil {
 		return nil, fmt.Errorf("keycloakauth: verify token: %w", err)
@@ -250,7 +284,7 @@ func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (*Claims, e
 	if claims.Type != accessTokenType {
 		return nil, fmt.Errorf("keycloakauth: token typ %q is not %q", claims.Type, accessTokenType)
 	}
-	if err := v.checkAllowedClient(&claims); err != nil {
+	if err := checkAllowedClient(&claims, clients); err != nil {
 		return nil, err
 	}
 	if err := v.checkAudience(&claims); err != nil {
@@ -269,19 +303,20 @@ type contextKey struct{}
 // structural change, only a different `protect` function.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v.authenticate(w, r, next)
+		v.authenticate(w, r, next, v.allowedClients)
 	})
 }
 
-// authenticate is the body of Middleware, shared with LazyVerifier.
-func (v *Verifier) authenticate(w http.ResponseWriter, r *http.Request, next http.Handler) {
+// authenticate is the body of Middleware, shared with LazyVerifier. clients
+// are the accepted clients (see verifyFor).
+func (v *Verifier) authenticate(w http.ResponseWriter, r *http.Request, next http.Handler, clients []string) {
 	rawToken, ok := BearerToken(r)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	claims, err := v.VerifyToken(r.Context(), rawToken)
+	claims, err := v.verifyFor(r.Context(), rawToken, clients)
 	if err != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return

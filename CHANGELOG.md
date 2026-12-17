@@ -9,6 +9,22 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Wallet-proof user routes behind `user_identity` (default unchanged)** —
+  new `user_identity` key: `clerk_user_id` (default, today's behaviour) or
+  `gno_address`. With `gno_address`, `/webhooks/*`, `/users`,
+  `/alert-contacts` and `/usersH` accept only a Keycloak access token from a
+  client in the new `keycloak_user_clients` (default `["memba-web"]`) carrying
+  `keycloak_audience`, `idp: adena` and a canonical `gno_address`; rows are
+  keyed by that address. A valid token without the wallet proof gets
+  `403 {"error":"wallet_proof_required"}`; there is no Clerk fallback. Each
+  address gets a rate limit (5 req/s, burst 20, after a per-IP limit) and caps
+  (50 webhooks, 100 alert contacts). Startup and `-check-config` refuse contradictory settings
+  (see `docs/authentication.md`). `/admin/*` is unchanged.
+- **`users.email` and `users.nameuser` are nullable** — an explicit startup
+  migration drops the `NOT NULL` of both columns, so wallet users, who give no
+  email, are stored with `NULL` (`GET /users` returns `null` for them). A
+  non-NULL email stays unique. Existing rows are unchanged.
+
 - **`/admin/*` is Keycloak-only in every `auth_provider` mode; CORS sends an
   allow header only on an exact origin match** — in `clerk` mode `/admin/*`
   used to accept a Clerk session with the Clerk `admin` role. It now accepts,

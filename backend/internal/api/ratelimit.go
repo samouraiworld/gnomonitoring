@@ -51,6 +51,8 @@ type ipRateLimiter struct {
 	trustedHeader string
 	idleTTL       time.Duration
 	now           func() time.Time
+	// keyFn, when set, replaces the client-IP key (see newUserRateLimiter).
+	keyFn func(*http.Request) string
 }
 
 type visitor struct {
@@ -96,7 +98,7 @@ func (l *ipRateLimiter) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if wait, ok := l.allow(l.key(r)); !ok {
+		if wait, ok := l.allow(l.requestKey(r)); !ok {
 			// CORS headers must be on the 429 too, otherwise the browser hides
 			// the status from the calling page behind a generic CORS failure.
 			EnableCORS(w, r)
@@ -139,6 +141,34 @@ func (l *ipRateLimiter) allow(key string) (time.Duration, bool) {
 	}
 	missing := 1 - v.limiter.TokensAt(now)
 	return time.Duration(missing / float64(l.limit) * float64(time.Second)), false
+}
+
+// requestKey returns keyFn(r) when keyFn is set, else the client-IP key.
+func (l *ipRateLimiter) requestKey(r *http.Request) string {
+	if l.keyFn != nil {
+		return l.keyFn(r)
+	}
+	return l.key(r)
+}
+
+// Per-address budget of the user routes with user_identity gno_address. An
+// account there costs only a wallet, so each address gets its own bucket.
+const (
+	userRateLimitPerSecond = 5
+	userRateLimitBurst     = 20
+)
+
+// newUserRateLimiter builds the per-wallet-address limiter of the user routes.
+// It must run after walletProofMiddleware, which puts the address on the
+// context; a request without one shares a single "" bucket (unreachable once
+// the guard ran).
+func newUserRateLimiter() *ipRateLimiter {
+	l := newIPRateLimiter(userRateLimitPerSecond, userRateLimitBurst, "")
+	l.keyFn = func(r *http.Request) string {
+		addr, _ := walletAddressFromContext(r.Context())
+		return addr
+	}
+	return l
 }
 
 // key returns the rate-limit key for r, logging once when the proxy setup

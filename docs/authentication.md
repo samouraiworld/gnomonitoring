@@ -261,6 +261,84 @@ Memba still needs the bridge at the recorded state above. Keep the existing Cler
 instance key while this path is used; do not generate a replacement to perform a
 compatibility test.
 
+## Wallet identity on the user routes (`user_identity`)
+
+`user_identity` says what the general routes key a user's rows by. It is read at
+startup only (a reload that changes it is refused).
+
+- `clerk_user_id` (default): everything above applies unchanged.
+  `keycloak_user_clients` is ignored.
+- `gno_address` (set at the cutover, after the rows were re-keyed to gno
+  addresses): the general routes accept only a Keycloak access token that proves
+  a wallet, and key rows by the proven address.
+
+With `gno_address`, a request passes, in this order:
+
+1. The Keycloak verifier, with the same discovery, keys and checks as `/admin/*`
+   (signature, issuer, expiry, `typ: Bearer`, `aud` contains
+   `keycloak_audience`), but with `azp` in `keycloak_user_clients` (default
+   `["memba-web"]`) instead of `keycloak_allowed_clients`. A failure gets `401`:
+   an ID token, the micro-IdP's own token, a panel token, another client's token,
+   a Clerk token (there is no Clerk fallback).
+2. The wallet proof guard, `requireWalletProof` in
+   `internal/api/walletproof.go`: `idp` must be `adena` and `gno_address` a
+   canonical gno address (bech32 prefix `g`, 20 bytes, lower case, equal to its
+   own re-encoding). Otherwise `403 {"error":"wallet_proof_required"}`, which
+   tells the app to run a wallet login. Neither claim is enough alone: a
+   Google session of a user who linked a wallet carries `gno_address`.
+3. A per-address rate limit (5 requests per second, burst 20; `429`). A
+   per-client-IP limit with the public routes' settings (`rate_limit_*`,
+   `trusted_proxy_header`) runs before step 1. Behind a reverse proxy, set
+   `trusted_proxy_header` before enabling `gno_address`: without it every
+   user shares the proxy's single budget.
+
+The user id is then the proven address, never `sub` or `clerk_user_id`. Every
+route that keys rows by a user is in `userRoutePaths` (`internal/api/api.go`)
+and goes through this chain; a later route that keys data by a wallet (for
+example validator ownership) must call `requireWalletProof` too. Each address
+may own at most 50 webhooks (GovDAO and validator together) and 100 alert
+contacts (`409` beyond; count and insert run under a per-address lock).
+`POST /users` and `PUT /users` ignore `email` and `name`: a wallet user's row
+has neither (`users.email` and `users.nameuser` are nullable since this
+version; a non-NULL email stays unique). `PUT /users` also erases an email or
+name left on a row re-keyed at the cutover.
+
+Startup and `-check-config` refuse:
+
+- an unknown `user_identity`;
+- `gno_address` without `auth_provider: keycloak`;
+- `gno_address` with the Clerk fallback on (absent counts as on: write
+  `keycloak_clerk_fallback: false`);
+- `keycloak_user_clients` holding only blank entries, or holding
+  `gnomonitoring-panel` (in both modes);
+- with `gno_address`, a client listed in both `keycloak_allowed_clients` and
+  `keycloak_user_clients`.
+
+Realm prerequisites. This backend trusts the realm for what `gno_address`
+means: it checks that the session went through Adena (`idp`), not that this
+login proved this particular address. So, before `gno_address` is enabled:
+
+- `gno_address` is a user-profile attribute that users cannot edit (edit:
+  admin only, not shown on the account console or the review-profile step),
+  unmanaged attributes are off, and only the Adena identity provider mapper
+  writes it, in sync mode `force` so a relinked wallet replaces it (spec R5,
+  tests K-T2, K-T3);
+- `idp` comes from a user session note mapper (`identity_provider`), never from
+  a user attribute;
+- every client in `keycloak_user_clients` has the same audience mapper as the
+  panel (`keycloak_audience`, e.g. `gnomonitoring-api`). Without it, every
+  user-route request gets `401`;
+- the user clients get no `offline_access` (spec R23), no token exchange and no
+  impersonation, and only realm administrators can change their mappers and
+  client scopes: any of these can mint a token whose `idp` and `gno_address`
+  no wallet login of that session produced.
+
+If any of these does not hold, a user who logs in with their own wallet could
+present another address and reach its alerts.
+
+Rollback: set `user_identity: clerk_user_id` (and the fallback back on if
+needed), restart, and reverse the cutover's re-keying.
+
 ## CORS
 
 `allow_origin` is a comma-separated list of exact origins (scheme, host and
