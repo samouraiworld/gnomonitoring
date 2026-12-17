@@ -5,8 +5,16 @@ selected at runtime by the `auth_provider` key in `config.yaml`:
 
 | `auth_provider` | Token verification | Admin check |
 | --- | --- | --- |
-| `clerk` (default) | JWKS signature/issuer/expiry check against the instance's keys, fetched from Clerk's Backend API with `clerk_secret_key` (`internal/clerkauth`) | live Clerk API call — `GET /users/{id}`, then `publicMetadata.role == "admin"` |
-| `keycloak` | JWKS signature/issuer/expiry check against the realm's OIDC discovery document (`internal/keycloakauth`) | the `admin` role on the `gnomonitoring-panel` **client**, read straight out of the validated token |
+| `clerk` (default) | JWKS signature/issuer/expiry check against the instance's keys, fetched from Clerk's Backend API with `clerk_secret_key` (`internal/clerkauth`) | none: `/admin/*` is Keycloak-only, see below |
+| `keycloak` | JWKS signature (asymmetric algorithms only), issuer, `exp`/`nbf` check against the realm's OIDC discovery document, access tokens only (`typ: Bearer`), allowed client, API audience (`keycloak_audience`) (`internal/keycloakauth`) | the `admin` role on the `gnomonitoring-panel` **client**, read straight out of the validated token |
+
+`auth_provider` selects the provider of the general routes only. `/admin/*`
+accepts Keycloak tokens only, in **both** modes: a token issued to the
+`gnomonitoring-panel` client itself (`azp`, with no `aud` fallback), carrying
+the `admin` role on that client. A Clerk token on `/admin/*` gets `401`, even with
+the Clerk admin role and even with the Clerk fallback on. So `keycloak_issuer`
+(https; http only for a loopback host) is needed in both modes for the admin panel to work; without it `/admin/*`
+answers `503` and startup logs a warning.
 
 Both paths ship in the binary. Switching provider — in either direction — is a
 config edit plus a restart, never a code change or a revert.
@@ -22,10 +30,14 @@ and its answers: `403` without a token or for one that does not
 parse (including one over 8 KiB, refused unparsed), `401` for a refused one.
 A token naming an unknown key refetches the
 JWKS at most once every 10 seconds, so forged tokens cannot exhaust the Backend
-API rate limit the admin lookups share.
+API rate limit.
 
-`dev_mode: true` bypasses all of this, unchanged: the user id comes from the
-`X-Debug-UserID` header, or defaults to `local-dev-user`.
+`dev_mode: true` bypasses all of this: every authenticated route, `/admin/*`
+included, is open, and the user id comes from the `X-Debug-UserID` header, or
+defaults to `local-dev-user`. So startup refuses `dev_mode: true` when
+`keycloak_issuer` or `clerk_secret_key` is set (or `auth_provider` is
+`keycloak`): dev mode can only run where no real authentication is configured. The peer address is not used as
+a guard: behind a local reverse proxy every request looks local.
 
 ## Recorded migration state (2026-11-02)
 
@@ -53,8 +65,9 @@ that compatibility. See the [release handoff](monitoring-release-handoff.md).
 
 ```yaml
 auth_provider: "keycloak"                                       # or "clerk"
-keycloak_issuer: "https://auth.kodera.io/realms/samourai-app"   # required in keycloak mode
+keycloak_issuer: "https://auth.kodera.io/realms/samourai-app"   # required in keycloak mode; /admin/* needs it in both
 keycloak_allowed_clients: ["gnomonitoring-panel"]               # audience boundary; see below
+keycloak_audience: "gnomonitoring-api"                          # required with keycloak_issuer; see below
 keycloak_clerk_fallback: true                                   # default true; see below
 clerk_secret_key: "sk_live_..."                                 # still needed while the fallback is on
 ```
@@ -112,18 +125,56 @@ See the current [Keycloak infrastructure repository](https://github.com/samourai
 `samourai-app` is shared by multiple clients, and a token signed by the realm is
 valid whichever client obtained it. `keycloak_allowed_clients` is the audience
 boundary: the verifier checks the token's `azp` claim (Keycloak sets it to the
-client that obtained the token) against this list, falling back to `aud` only
-for a token carrying no `azp` — Keycloak access tokens normally have
-`aud: "account"`, which is why go-oidc's own single-audience check is disabled
-in favour of this one.
+client that obtained the token, on every access token) against this list. A
+token without `azp` is refused: `aud` names the services a token is meant for,
+not the client that obtained it, so it never stands in for `azp`. Keycloak
+access tokens normally have `aud: "account"`, which is why go-oidc's own
+single-audience check is disabled; `aud` is checked only against
+`keycloak_audience`, below.
 
-It defaults to `["gnomonitoring-panel"]`. Add another application only after its
-Keycloak migration is implemented and its actual client ID and intended API
-access have been reviewed. Gnolove removing its Clerk routes is not such a migration.
-An empty list disables the check and accepts every client in the realm.
+It defaults to `["gnomonitoring-panel"]` when the key is absent or `[]`, in both
+modes: an empty list used to accept every client in the realm. (`[]` is not an
+error because earlier versions wrote it back into `config.yaml` on every admin
+chain change.) A list holding only blank entries stops startup. `/admin/*` is stricter than the list: it
+requires `azp == gnomonitoring-panel`, so a token obtained by any other client
+(for example `memba-web`) gets `401` there even when the list allows that client
+and its user holds the panel `admin` role. A token obtained by another client
+carries the user's panel roles too (Keycloak full scope), so this check is what
+keeps a flaw in another app away from `/admin`. Keep it to `["gnomonitoring-panel"]`:
+Memba's planned login does not use Keycloak, so `memba-web` does not belong
+here. Add another application only after its Keycloak use has been reviewed.
 
 The client-scoped admin role limits what a foreign token can *do*; the allowlist
 is what stops it being accepted at all. Both matter.
+
+## Which tokens are accepted
+
+Every Keycloak token, on `/admin/*` and on the general routes, must also pass
+these checks:
+
+- **Access tokens only.** The `typ` claim must be `Bearer`. An ID token
+  (`typ: ID`) of the panel is signed by the same realm key and carries the same
+  `azp` and roles, so without this check it would pass as an access token. A
+  token with no `typ` is refused.
+- **Asymmetric signatures only.** go-oidc accepts the algorithms the issuer's
+  discovery document lists, minus every one that is not asymmetric (RS, ES, PS,
+  EdDSA). A token whose header names `none` or an HMAC algorithm (`HS256`, ...)
+  is refused before any key lookup, even though a Keycloak realm lists HMAC
+  algorithms.
+- **Validity window.** `exp` must be in the future and `nbf`, when present, in
+  the past (go-oidc allows 5 minutes of clock skew on `nbf`).
+- **Audience.** The token's `aud` must include `keycloak_audience` (for
+  example `gnomonitoring-api`). `azp` says which client obtained a token, not
+  which service it is meant for: without this check, a token the panel obtained
+  for another service would open this API, `/admin/*` included.
+  `keycloak_audience` is required whenever `keycloak_issuer` is set: startup
+  stops without it. Keycloak adds an API
+  audience only through an audience mapper on the client: add one on
+  `gnomonitoring-panel` (included custom audience `gnomonitoring-api`, access
+  token only), check that a fresh panel token carries it, then set the key and
+  restart. Set the key before the mapper exists and every Keycloak token gets
+  `401`. The audience applies to every client in `keycloak_allowed_clients`:
+  each one needs the same mapper.
 
 ## ⚠️ Realm prerequisite: `clerk_user_id` must not be user-writable
 
@@ -192,9 +243,9 @@ correct, since no legacy row references them.
 
 ## Dual-accept on the general routes
 
-`/admin/*` is called only by this repo's own panel, which cuts over in the same
-deploy as the backend. It is strict: in `keycloak` mode it accepts Keycloak
-tokens only.
+`/admin/*` is called only by this repo's own panel, which signs in with
+Keycloak. It is strict: in both modes it accepts Keycloak tokens only, never
+dual-accept.
 
 The general routes — `/webhooks/govdao`, `/webhooks/validator`, `/users`,
 `/alert-contacts`, `/usersH` — are also used by Memba's optional account and alerts
@@ -210,6 +261,56 @@ Memba still needs the bridge at the recorded state above. Keep the existing Cler
 instance key while this path is used; do not generate a replacement to perform a
 compatibility test.
 
+## CORS
+
+`allow_origin` is a comma-separated list of exact origins (scheme, host and
+port, no path; a trailing `/` is dropped). `Access-Control-Allow-Origin` is sent
+only when the request's `Origin` equals one of them, also when only one origin
+is configured: a request from any other site gets no allow header, and the
+browser blocks it. Every response carries `Vary: Origin`. `"*"` sends
+`Access-Control-Allow-Origin: *`; it is accepted only with `dev_mode: true` (dev
+chain), and startup refuses it otherwise.
+
+There is no `Access-Control-Allow-Credentials` and no cookie: credentials
+travel only in the `Authorization` header, which a cross-site form or image
+cannot set, so CSRF does not apply. A future cookie-based session would need a
+new CSRF review.
+
+Production must list every browser origin that calls the API: the panel and
+Memba (`https://memba.club`, and any other Memba origin still served).
+
+## Config reload
+
+`POST /admin/config/reload` runs the same checks and defaults as startup and
+refuses a file that changes `dev_mode`, `auth_provider`, `keycloak_issuer`,
+`keycloak_allowed_clients`, `keycloak_audience`, `keycloak_clerk_fallback` or
+`clerk_secret_key`: the auth middlewares are built once at startup, so those
+keys need a restart.
+
+## Checking a config before a deploy
+
+Startup stops (`log.Fatalf`) on an invalid authentication or CORS setting: a
+`"*"` in `allow_origin` outside `dev_mode`, a non-https `keycloak_issuer`,
+`dev_mode: true` next to a `clerk_secret_key` or a `keycloak_issuer`, and so on.
+To find out before a deploy, run the image you are about to deploy against the
+exact production `config.yaml`:
+
+```sh
+docker run --rm -v /path/to/config.yaml:/app/config.yaml:ro <image> -check-config
+```
+
+`-check-config` runs the configuration checks of startup only, and exits `0`
+when they pass, `1` with the reason otherwise. It opens no database and makes
+no network request, so it proves neither that the database is reachable nor
+that the issuer serves its keys, nor that `keycloak_audience` matches what the
+realm puts in tokens. Read its `Allowed CORS origins` line too: it must list
+the panel and memba origins.
+
+Pass flags only after the image name, as above. The image's entrypoint is
+`./server`, so a compose `command:` that starts with `./server` makes it a
+positional argument, and every flag after it is ignored: `-check-config` would
+then start the full server.
+
 ## Rollback
 
 For the verifier/alert release, restore the previously recorded backend image
@@ -217,9 +318,9 @@ and preserve the deployed authentication configuration. See the
 [backend release and return procedure](monitoring-release-handoff.md).
 
 Reversing an identity-provider migration is a different operation. Setting
-`auth_provider: "clerk"` rejects Keycloak tokens, including those from the current
-panel. The panel contains no Clerk integration, so setting its old
-`VITE_CLERK_PUBLISHABLE_KEY` does not restore one. Any planned provider reversal
-must coordinate the backend and a compatible panel build and retain the
-client-scoped authorization boundary. A backend image rollback does not itself
-require an identity-provider change.
+`auth_provider: "clerk"` makes the general routes reject Keycloak tokens; the
+panel keeps working on `/admin/*` as long as `keycloak_issuer` stays set. Any
+planned provider reversal must keep the client-scoped authorization boundary.
+A backend image rollback does not itself require an identity-provider change.
+A rollback to an image older than the Keycloak-only `/admin/*` change puts
+`/admin/*` back on Clerk in `clerk` mode.

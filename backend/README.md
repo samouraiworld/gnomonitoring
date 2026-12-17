@@ -10,8 +10,8 @@ cp config.yaml.template config.yaml
 nano config.yaml
 ```
 
-Set `dev_mode: true` in `config.yaml` to bypass authentication entirely.
-Otherwise pick an identity provider with `auth_provider` (`clerk` or
+Set `dev_mode: true` in `config.yaml` to bypass authentication entirely
+(startup refuses it when `keycloak_issuer` or `clerk_secret_key` is set). Otherwise pick an identity provider with `auth_provider` (`clerk` or
 `keycloak`) — see [docs/authentication.md](../docs/authentication.md).
 
 2. **Run with Docker**
@@ -342,8 +342,9 @@ gnoweb: "https://test9.testnets.gno.land"
 graphql: "indexer.test9.testnets.gno.land/graphql/query"
 auth_provider: "clerk"                    # "clerk" or "keycloak"
 clerk_secret_key: "sk_test_..."           # Clerk authentication key
-keycloak_issuer: ""                       # required when auth_provider: keycloak
-dev_mode: false                           # Set to true for local development
+keycloak_issuer: ""                       # required when auth_provider: keycloak; /admin/* needs it in both modes
+keycloak_audience: "gnomonitoring-api"   # required whenever keycloak_issuer is set (realm audience mapper first)
+dev_mode: false                           # Set to true for local development (refused with keycloak_issuer or clerk_secret_key)
 ```
 
 ### Development vs Production Mode
@@ -351,7 +352,7 @@ dev_mode: false                           # Set to true for local development
 **For Local Development:**
 ```yaml
 dev_mode: true                            # Enable development mode
-clerk_secret_key: ""                      # Can be empty in dev mode
+clerk_secret_key: ""                      # Must be empty in dev mode
 ```
 
 **For Production (Clerk):**
@@ -359,6 +360,8 @@ clerk_secret_key: ""                      # Can be empty in dev mode
 dev_mode: false                           # Disable development mode (default)
 auth_provider: "clerk"
 clerk_secret_key: "sk_live_your_key"      # Required
+keycloak_issuer: "https://auth.samourai.app/realms/gno-world"  # /admin/* is Keycloak-only in every mode
+keycloak_audience: "gnomonitoring-api"   # required with keycloak_issuer
 ```
 
 **For Production (Keycloak):**
@@ -366,6 +369,7 @@ clerk_secret_key: "sk_live_your_key"      # Required
 dev_mode: false
 auth_provider: "keycloak"
 keycloak_issuer: "https://auth.samourai.app/realms/gno-world"
+keycloak_audience: "gnomonitoring-api"   # required with keycloak_issuer
 keycloak_clerk_fallback: true             # keep accepting memba/gnolove Clerk tokens
 clerk_secret_key: "sk_live_your_key"      # still required while the fallback is on
 ```

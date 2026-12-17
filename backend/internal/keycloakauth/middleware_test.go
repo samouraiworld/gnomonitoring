@@ -2,9 +2,11 @@ package keycloakauth_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/samouraiworld/gnomonitoring/backend/internal/keycloakauth"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/keycloakauth/kctest"
@@ -15,7 +17,12 @@ func newVerifier(t *testing.T, realm *kctest.Realm, allowedClients ...string) *k
 	if len(allowedClients) == 0 {
 		allowedClients = []string{keycloakauth.PanelClientID}
 	}
-	v, err := keycloakauth.New(context.Background(), realm.Issuer, allowedClients)
+	return newVerifierWithPolicy(t, realm, keycloakauth.Policy{AllowedClients: allowedClients, Audience: kctest.Audience})
+}
+
+func newVerifierWithPolicy(t *testing.T, realm *kctest.Realm, policy keycloakauth.Policy) *keycloakauth.Verifier {
+	t.Helper()
+	v, err := keycloakauth.New(context.Background(), realm.Issuer, policy)
 	if err != nil {
 		t.Fatalf("keycloakauth.New: %v", err)
 	}
@@ -23,8 +30,41 @@ func newVerifier(t *testing.T, realm *kctest.Realm, allowedClients ...string) *k
 }
 
 func TestNew_RejectsEmptyIssuer(t *testing.T) {
-	if _, err := keycloakauth.New(context.Background(), "  ", nil); err == nil {
+	if _, err := keycloakauth.New(context.Background(), "  ", keycloakauth.Policy{}); err == nil {
 		t.Fatal("New(\"\") returned no error, want one: an empty keycloak_issuer must fail loudly at startup")
+	}
+}
+
+// An empty allowlist used to accept every client of the shared realm. It is
+// now a configuration error, whatever its spelling.
+func TestNew_RejectsEmptyAllowedClients(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	for name, clients := range map[string][]string{
+		"nil":           nil,
+		"empty":         {},
+		"blank entries": {"", "  "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{AllowedClients: clients, Audience: kctest.Audience})
+			if !errors.Is(err, keycloakauth.ErrNoAllowedClients) {
+				t.Fatalf("New() error = %v, want ErrNoAllowedClients", err)
+			}
+		})
+	}
+}
+
+// The API audience is required: without it a token the panel obtained for
+// another service would open this API too.
+func TestNew_RejectsBlankAudience(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	for _, audience := range []string{"", "  "} {
+		_, err := keycloakauth.New(context.Background(), realm.Issuer, keycloakauth.Policy{
+			AllowedClients: []string{keycloakauth.PanelClientID},
+			Audience:       audience,
+		})
+		if !errors.Is(err, keycloakauth.ErrNoAudience) {
+			t.Errorf("New(audience %q) error = %v, want ErrNoAudience", audience, err)
+		}
 	}
 }
 
@@ -60,7 +100,15 @@ func TestVerifyToken_Rejects(t *testing.T) {
 		"signed by an unpublished key": realm.TokenSignedByStranger(t, "kc-sub-1"),
 		"issued by another issuer":     realm.TokenWithIssuer(t, "https://evil.example/realms/gno-world", "kc-sub-1"),
 		"expired":                      realm.ExpiredToken(t, "kc-sub-1"),
-		"not a JWT at all":             "not-a-token",
+		"not valid before an hour from now": realm.Token(t, "kc-sub-1", map[string]any{
+			"nbf": time.Now().Add(time.Hour).Unix(),
+		}),
+		"signed with HS256 keyed by the public key": realm.HMACToken(t, "kc-sub-1"),
+		"unsigned, alg none":                        realm.UnsignedToken(t, "kc-sub-1"),
+		"an ID token (typ ID)":                      realm.Token(t, "kc-sub-1", map[string]any{"typ": "ID"}),
+		"a refresh token (typ Refresh)":             realm.Token(t, "kc-sub-1", map[string]any{"typ": "Refresh"}),
+		"no typ claim":                              realm.Token(t, "kc-sub-1", map[string]any{"typ": nil}),
+		"not a JWT at all":                          "not-a-token",
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -140,10 +188,10 @@ func TestVerifyToken_EnforcesClientAllowlist(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects a token whose only audience is account", func(t *testing.T) {
+	t.Run("rejects a token with no azp", func(t *testing.T) {
 		raw := realm.Token(t, "kc-sub-1", map[string]any{"azp": ""})
 		if _, err := v.VerifyToken(context.Background(), raw); err == nil {
-			t.Error("VerifyToken() accepted a token with no azp and aud=account, want it rejected")
+			t.Error("VerifyToken() accepted a token with no azp, want it rejected")
 		}
 	})
 
@@ -158,21 +206,52 @@ func TestVerifyToken_EnforcesClientAllowlist(t *testing.T) {
 		}
 	})
 
-	t.Run("empty allowlist accepts any client in the realm", func(t *testing.T) {
-		open, err := keycloakauth.New(context.Background(), realm.Issuer, nil)
-		if err != nil {
-			t.Fatalf("keycloakauth.New: %v", err)
-		}
-		if _, err := open.VerifyToken(context.Background(), realm.Token(t, "kc-sub-1", map[string]any{"azp": "anything"})); err != nil {
-			t.Errorf("VerifyToken() = %v, want nil for an explicitly empty allowlist", err)
+	t.Run("admin token issued to memba-web is rejected", func(t *testing.T) {
+		raw := realm.Token(t, "kc-sub-1", map[string]any{
+			"azp":             "memba-web",
+			"resource_access": kctest.AdminResourceAccess(),
+		})
+		if _, err := v.VerifyToken(context.Background(), raw); err == nil {
+			t.Error("VerifyToken() accepted a panel admin token issued to memba-web, want it rejected")
 		}
 	})
 
-	t.Run("aud is honoured when a token carries no azp", func(t *testing.T) {
-		audOnly := newVerifier(t, realm, "gnolove-web")
-		raw := realm.Token(t, "kc-sub-1", map[string]any{"azp": "", "aud": []string{"account", "gnolove-web"}})
-		if _, err := audOnly.VerifyToken(context.Background(), raw); err != nil {
-			t.Errorf("VerifyToken() = %v, want nil when aud names an allowed client", err)
+	t.Run("aud never stands in for a missing azp", func(t *testing.T) {
+		raw := realm.Token(t, "kc-sub-1", map[string]any{"azp": nil, "aud": []string{"account", keycloakauth.PanelClientID}})
+		if _, err := v.VerifyToken(context.Background(), raw); err == nil {
+			t.Error("VerifyToken() accepted a token with no azp whose aud names the panel, want it rejected")
 		}
 	})
+}
+
+// keycloak_audience requires the API audience a Keycloak audience mapper adds
+// to the panel's access tokens.
+func TestVerifyToken_Audience(t *testing.T) {
+	realm := kctest.NewRealm(t)
+	const api = kctest.Audience
+	withAud := newVerifierWithPolicy(t, realm, keycloakauth.Policy{
+		AllowedClients: []string{keycloakauth.PanelClientID},
+		Audience:       " " + api + " ",
+	})
+
+	cases := []struct {
+		name     string
+		verifier *keycloakauth.Verifier
+		aud      any
+		wantOK   bool
+	}{
+		{"aud lists the API", withAud, []string{"account", api}, true},
+		{"aud is the API alone", withAud, api, true},
+		{"aud is account only", withAud, "account", false},
+		{"aud names another API", withAud, []string{"account", "memba-api"}, false},
+		{"no aud", withAud, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.verifier.VerifyToken(context.Background(), realm.Token(t, "kc-sub-1", map[string]any{"aud": tc.aud}))
+			if gotOK := err == nil; gotOK != tc.wantOK {
+				t.Errorf("VerifyToken() error = %v, want accepted = %v", err, tc.wantOK)
+			}
+		})
+	}
 }

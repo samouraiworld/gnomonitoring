@@ -18,6 +18,7 @@ package keycloakauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -48,12 +49,15 @@ type Claims struct {
 	Subject     string `json:"sub"`
 	ClerkUserID string `json:"clerk_user_id"`
 	Email       string `json:"email"`
+	// Type is Keycloak's "typ" claim: "Bearer" on an access token, "ID" on an
+	// ID token, "Refresh" on a refresh token. Only access tokens are accepted.
+	Type string `json:"typ"`
 	// AuthorizedParty is the OIDC "azp" claim: the client the token was
 	// actually issued to. Keycloak always sets it on an access token.
 	AuthorizedParty string `json:"azp"`
-	// Audience is the "aud" claim, used as a fallback audience signal when a
-	// token carries no azp. Keycloak commonly sets it to "account" rather than
-	// the client id, so it is not a reliable primary check.
+	// Audience is the "aud" claim: the services the token is meant for.
+	// Keycloak sets "account" unless an audience mapper adds more; it is
+	// checked only against keycloak_audience (Policy.Audience).
 	Audience audience `json:"aud"`
 	// RealmAccess is decoded for logging/debugging only. It is deliberately
 	// NOT consulted by IsAdmin: see PanelClientID.
@@ -100,28 +104,54 @@ func (c *Claims) EffectiveUserID() string {
 	return c.Subject
 }
 
+// accessTokenType is the "typ" claim of a Keycloak access token.
+const accessTokenType = "Bearer"
+
+// Policy names the tokens this backend accepts from the realm.
+type Policy struct {
+	// AllowedClients names the realm clients whose tokens are accepted, checked
+	// against the "azp" claim. Must hold at least one non-blank entry.
+	AllowedClients []string
+	// Audience must be one of the token's "aud" values. An audience mapper on
+	// the client in Keycloak adds it, and it marks the token as meant for this
+	// API rather than for another service of the realm. Must not be blank.
+	Audience string
+}
+
 // Verifier validates access tokens against the realm's published JWKS.
 type Verifier struct {
 	provider *oidc.Provider
 	verifier *oidc.IDTokenVerifier
 	// allowedClients restricts which realm clients' tokens this backend
-	// accepts. Empty means "any client in the realm".
+	// accepts. Never empty: New refuses an empty list.
 	allowedClients []string
+	// audience must be in the token's "aud" claim. Never empty: New refuses it.
+	audience string
 }
 
 // New fetches the realm's OIDC discovery document (JWKS included) and returns
 // a Verifier. issuerURL is e.g. "https://auth.samourai.app/realms/gno-world".
 //
-// allowedClients names the realm clients whose tokens this backend accepts. The
+// policy.AllowedClients names the realm clients whose tokens this backend accepts. The
 // gno-world realm is shared with memba and gnolove, so without this every
 // present and future client in the realm could authenticate here — the
 // client-scoped admin role limits what such a token can *do*, but an audience
-// boundary is what stops it being presented at all. Pass nil/empty only to
-// deliberately accept every client in the realm.
-func New(ctx context.Context, issuerURL string, allowedClients []string) (*Verifier, error) {
+// boundary is what stops it being presented at all. An empty list (or one
+// holding only blank entries) is an error: accepting every client of a shared
+// realm is never a safe default. A blank policy.Audience is an error too
+// (ErrNoAudience): see Policy.
+func New(ctx context.Context, issuerURL string, policy Policy) (*Verifier, error) {
 	issuerURL = strings.TrimSpace(issuerURL)
 	if issuerURL == "" {
 		return nil, fmt.Errorf("keycloakauth: keycloak_issuer is empty")
+	}
+	allowedClients, err := normalizeAllowedClients(policy.AllowedClients)
+	if err != nil {
+		return nil, err
+	}
+	audience := strings.TrimSpace(policy.Audience)
+	if audience == "" {
+		return nil, ErrNoAudience
 	}
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -131,34 +161,80 @@ func New(ctx context.Context, issuerURL string, allowedClients []string) (*Verif
 	// single expected client id, which does not fit Keycloak — its access
 	// tokens carry aud "account", and this backend legitimately serves several
 	// clients. The audience boundary is enforced by checkAllowedClient below,
-	// against "azp", instead.
+	// against "azp", instead, and by checkAudience when an audience is set.
+	//
+	// SupportedSigningAlgs is left empty on purpose: go-oidc then accepts only
+	// the algorithms the issuer's discovery document lists that are also
+	// asymmetric (RS, ES, PS, EdDSA), so "none" and HMAC (HS256, ...) are
+	// refused even when the realm lists them (TestVerifyToken_Rejects).
 	verifier := provider.Verifier(&oidc.Config{SkipClientIDCheck: true})
-	return &Verifier{provider: provider, verifier: verifier, allowedClients: allowedClients}, nil
+	return &Verifier{
+		provider:       provider,
+		verifier:       verifier,
+		allowedClients: allowedClients,
+		audience:       audience,
+	}, nil
 }
 
-// checkAllowedClient enforces the audience boundary New documents. Keycloak
-// sets "azp" to the client that obtained the token, so that is the primary
-// signal; "aud" is consulted only for a token that carries no azp at all.
+// checkAllowedClient enforces the client boundary New documents. Keycloak sets
+// "azp" to the client that obtained the token, on every access token. "aud"
+// names the services the token is meant for, not the client that obtained it,
+// so it never stands in for a missing azp: such a token is refused.
 func (v *Verifier) checkAllowedClient(c *Claims) error {
 	if len(v.allowedClients) == 0 {
+		// Unreachable through New; fail closed if a zero Verifier is ever used.
+		return fmt.Errorf("keycloakauth: no allowed clients configured")
+	}
+	if c.AuthorizedParty == "" {
+		return fmt.Errorf("keycloakauth: token has no azp claim")
+	}
+	if slices.Contains(v.allowedClients, c.AuthorizedParty) {
 		return nil
 	}
-	if c.AuthorizedParty != "" {
-		if slices.Contains(v.allowedClients, c.AuthorizedParty) {
-			return nil
-		}
-		return fmt.Errorf("keycloakauth: token issued to client %q, which is not in keycloak_allowed_clients", c.AuthorizedParty)
-	}
-	for _, aud := range c.Audience {
-		if slices.Contains(v.allowedClients, aud) {
-			return nil
-		}
-	}
-	return fmt.Errorf("keycloakauth: token has no azp and no allowed audience")
+	return fmt.Errorf("keycloakauth: token issued to client %q, which is not in keycloak_allowed_clients", c.AuthorizedParty)
 }
 
-// VerifyToken validates a raw bearer token's signature, issuer and expiry and
-// returns its decoded claims. It writes nothing and is the primitive the
+// checkAudience requires the configured audience among the token's "aud"
+// values.
+func (v *Verifier) checkAudience(c *Claims) error {
+	if v.audience == "" {
+		// Unreachable through New; fail closed if a zero Verifier is ever used.
+		return fmt.Errorf("keycloakauth: no audience configured")
+	}
+	if slices.Contains(c.Audience, v.audience) {
+		return nil
+	}
+	return fmt.Errorf("keycloakauth: token audience %q does not include %q", []string(c.Audience), v.audience)
+}
+
+// ErrNoAudience is returned by New and Discover when keycloak_audience is blank.
+var ErrNoAudience = errors.New("keycloakauth: keycloak_audience is empty; " +
+	"set the API audience the realm adds to the panel's access tokens, e.g. \"gnomonitoring-api\"")
+
+// ErrNoAllowedClients is returned by New and Discover when keycloak_allowed_clients
+// is empty.
+var ErrNoAllowedClients = errors.New("keycloakauth: keycloak_allowed_clients is empty; " +
+	"list the realm clients whose tokens are accepted, e.g. [\"gnomonitoring-panel\"]")
+
+// normalizeAllowedClients trims the entries, drops blank ones and refuses an
+// empty result.
+func normalizeAllowedClients(clients []string) ([]string, error) {
+	out := make([]string, 0, len(clients))
+	for _, c := range clients {
+		if c = strings.TrimSpace(c); c != "" {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoAllowedClients
+	}
+	return out, nil
+}
+
+// VerifyToken validates a raw bearer token's signature algorithm and
+// signature, issuer, expiry and not-before time, then requires an access token
+// ("typ" Bearer) from an allowed client, carrying the configured audience.
+// It returns the decoded claims. It writes nothing and is the primitive the
 // dual-accept middleware needs in order to fall back to Clerk on failure.
 func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (*Claims, error) {
 	idToken, err := v.verifier.Verify(ctx, rawToken)
@@ -169,7 +245,15 @@ func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (*Claims, e
 	if err := idToken.Claims(&claims); err != nil {
 		return nil, fmt.Errorf("keycloakauth: decode claims: %w", err)
 	}
+	// An ID token is signed by the same realm key and carries the same azp, so
+	// without this check it would pass as an access token.
+	if claims.Type != accessTokenType {
+		return nil, fmt.Errorf("keycloakauth: token typ %q is not %q", claims.Type, accessTokenType)
+	}
 	if err := v.checkAllowedClient(&claims); err != nil {
+		return nil, err
+	}
+	if err := v.checkAudience(&claims); err != nil {
 		return nil, err
 	}
 	return &claims, nil

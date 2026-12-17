@@ -11,56 +11,11 @@ import (
 
 	"github.com/samouraiworld/gnomonitoring/backend/internal"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/chainmanager"
-	"github.com/samouraiworld/gnomonitoring/backend/internal/clerkauth"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/gnovalidator"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/govdao"
 	"gorm.io/gorm"
 )
-
-// clerkUsers reads a Clerk user's public metadata; *clerkauth.Client is the
-// production implementation.
-type clerkUsers interface {
-	UserPublicMetadata(ctx context.Context, userID string) (json.RawMessage, error)
-}
-
-// adminRoleMiddleware checks that the authenticated Clerk user has { "role": "admin" }
-// in their publicMetadata, read live from Clerk. Must be chained after the Clerk
-// middleware (clerkauth.Client.Middleware).
-func adminRoleMiddleware(users clerkUsers) middleware {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			claims, ok := clerkauth.ClaimsFromContext(r.Context())
-			if !ok {
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
-				return
-			}
-
-			publicMetadata, err := users.UserPublicMetadata(r.Context(), claims.Subject)
-			if err != nil {
-				log.Printf("[admin] failed to fetch user %s: %v", claims.Subject, err)
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
-				return
-			}
-
-			var meta map[string]interface{}
-			if len(publicMetadata) > 0 {
-				if err := json.Unmarshal(publicMetadata, &meta); err != nil {
-					http.Error(w, "Forbidden", http.StatusForbidden)
-					return
-				}
-			}
-
-			role, _ := meta["role"].(string)
-			if role != "admin" {
-				http.Error(w, "Forbidden", http.StatusForbidden)
-				return
-			}
-
-			next.ServeHTTP(w, r)
-		})
-	}
-}
 
 // writeJSON encodes v as JSON and sets the appropriate Content-Type header.
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
@@ -88,9 +43,10 @@ func adminStartChain(db *gorm.DB, chainID string, chainCfg *internal.ChainConfig
 }
 
 // registerAdminRoutes attaches all /admin/* handlers to mux.
-// In production: JWT validation by the configured auth provider, then the
-// matching admin role check (auth.admin then auth.adminRole, both built by
-// buildAuthSetup). In dev_mode: no auth required.
+// In production: Keycloak token validation (allowed clients only), then the
+// admin role on the gnomonitoring-panel client (auth.admin then
+// auth.adminRole, both built by buildAuthSetup), in every auth_provider mode.
+// In dev_mode: no auth required.
 func registerAdminRoutes(mux *http.ServeMux, db *gorm.DB, auth *authSetup) {
 	router := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		EnableCORS(w, r)

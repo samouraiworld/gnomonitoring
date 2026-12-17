@@ -147,7 +147,7 @@ Edit `config.yaml` to define your chains:
 backend_port: "8989"
 metrics_port: 8888
 dev_mode: true
-clerk_secret_key: "sk_test...."
+clerk_secret_key: "" # must be empty with dev_mode
 token_telegram_validator: ""
 token_telegram_govdao: ""
 

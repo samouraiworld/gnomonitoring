@@ -9,6 +9,34 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **`/admin/*` is Keycloak-only in every `auth_provider` mode; CORS sends an
+  allow header only on an exact origin match** — in `clerk` mode `/admin/*`
+  used to accept a Clerk session with the Clerk `admin` role. It now accepts,
+  in both modes, only a Keycloak token issued to `gnomonitoring-panel` itself
+  (`azp`; in `keycloak` mode any allowed client used to pass) with the `admin`
+  role on that client. Without `keycloak_issuer`, `/admin/*` answers 503;
+  `keycloak_issuer` must be https (http only for a loopback host). An
+  empty `keycloak_allowed_clients` (`[]`) now means `["gnomonitoring-panel"]`
+  instead of every client of the realm, like an absent key, in both modes; a
+  list of blank entries stops startup. `dev_mode` refuses to start
+  when `keycloak_issuer` or `clerk_secret_key` is set, or `auth_provider` is
+  `keycloak`. `POST /admin/config/reload` now runs the same checks and refuses
+  to change auth keys (restart instead); before, a reload left
+  `keycloak_allowed_clients` unset and could turn `dev_mode` on. With exactly
+  one `allow_origin`, that origin was sent back whatever the request `Origin`;
+  now `Access-Control-Allow-Origin` is sent only when the request `Origin`
+  equals a configured origin (`"*"` only with `dev_mode`), and every response
+  carries `Vary: Origin`. A trailing `/` in `allow_origin` is dropped.
+  Keycloak tokens must be access tokens (`typ: Bearer`; an ID token of the
+  panel used to pass) and carry an `azp` (its `aud` no longer stands in for a
+  missing one). New `keycloak_audience`, required whenever `keycloak_issuer`
+  is set (startup stops without it): the token's `aud` must include it, so the
+  realm needs an audience mapper on the panel client first. New `-check-config` flag validates
+  `config.yaml` as startup does, then exits without opening the database.
+  Operators: `allow_origin` must list the panel and Memba origins exactly,
+  `keycloak_issuer` must be set (https) for the panel. See
+  `docs/authentication.md`.
+
 - **Go 1.26.12 and golang.org/x/net v0.64.0** — move every Go pin (backend
   and block_exporter `toolchain`, Dockerfiles, rehearsal images, workflows,
   docs) from 1.26.11 to 1.26.12 for GO-2026-7037, GO-2026-7051 and

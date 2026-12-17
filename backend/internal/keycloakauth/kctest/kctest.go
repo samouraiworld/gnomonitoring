@@ -9,6 +9,7 @@ package kctest
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,10 @@ import (
 )
 
 const keyID = "kctest-key"
+
+// Audience is the API audience the realm's audience mapper adds to the panel's
+// access tokens, and the keycloak_audience tests configure.
+const Audience = "gnomonitoring-api"
 
 // Realm is a fake Keycloak realm served over HTTP.
 type Realm struct {
@@ -70,11 +75,13 @@ func NewRealm(t *testing.T) *Realm {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                                srv.URL,
-			"authorization_endpoint":                srv.URL + "/protocol/openid-connect/auth",
-			"token_endpoint":                        srv.URL + "/protocol/openid-connect/token",
-			"jwks_uri":                              srv.URL + "/protocol/openid-connect/certs",
-			"id_token_signing_alg_values_supported": []string{string(jose.RS256)},
+			"issuer":                 srv.URL,
+			"authorization_endpoint": srv.URL + "/protocol/openid-connect/auth",
+			"token_endpoint":         srv.URL + "/protocol/openid-connect/token",
+			"jwks_uri":               srv.URL + "/protocol/openid-connect/certs",
+			// A real Keycloak realm lists HMAC algorithms too; listing them
+			// (and "none") proves the verifier refuses them anyway.
+			"id_token_signing_alg_values_supported": []string{string(jose.RS256), string(jose.HS256), string(jose.HS512), "none"},
 		})
 	})
 
@@ -140,6 +147,37 @@ func (r *Realm) TokenSignedByStranger(t *testing.T, subject string) string {
 	return r.token(t, signer, r.Issuer, subject, nil)
 }
 
+// HMACToken mints a token for this realm's issuer signed with HS256, keyed by
+// the realm's public modulus: the algorithm-confusion attack, where a verifier
+// that trusts the header's "alg" checks an HMAC with public key material.
+func (r *Realm) HMACToken(t *testing.T, subject string) string {
+	t.Helper()
+	signer, err := jose.NewSigner(
+		jose.SigningKey{Algorithm: jose.HS256, Key: r.key.N.Bytes()},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), keyID),
+	)
+	if err != nil {
+		t.Fatalf("kctest: new HMAC signer: %v", err)
+	}
+	return r.token(t, signer, r.Issuer, subject, nil)
+}
+
+// UnsignedToken mints an otherwise-valid token with header alg "none" and an
+// empty signature.
+func (r *Realm) UnsignedToken(t *testing.T, subject string) string {
+	t.Helper()
+	header, err := json.Marshal(map[string]any{"alg": "none", "typ": "JWT", "kid": keyID})
+	if err != nil {
+		t.Fatalf("kctest: encode header: %v", err)
+	}
+	payload, err := json.Marshal(r.claims(r.Issuer, subject, nil))
+	if err != nil {
+		t.Fatalf("kctest: encode payload: %v", err)
+	}
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString(header) + "." + enc.EncodeToString(payload) + "."
+}
+
 // ExpiredToken mints a correctly signed token that expired an hour ago.
 func (r *Realm) ExpiredToken(t *testing.T, subject string) string {
 	t.Helper()
@@ -150,27 +188,33 @@ func (r *Realm) ExpiredToken(t *testing.T, subject string) string {
 
 func (r *Realm) token(t *testing.T, signer jose.Signer, issuer, subject string, extra map[string]any) string {
 	t.Helper()
+	raw, err := jwt.Signed(signer).Claims(r.claims(issuer, subject, extra)).Serialize()
+	if err != nil {
+		t.Fatalf("kctest: sign token: %v", err)
+	}
+	return raw
+}
 
+// claims is the payload of a realm access token, with extra merged on top.
+func (r *Realm) claims(issuer, subject string, extra map[string]any) map[string]any {
 	now := time.Now()
 	payload := map[string]any{
 		"iss": issuer,
 		"sub": subject,
-		// Keycloak's own shape: aud is "account", and azp names the client the
-		// token was issued to. Tests override azp to exercise the allowlist.
-		"aud": "account",
+		// Keycloak's own shape once the panel client has its audience mapper:
+		// aud is "account" plus the API audience, and azp names the client the
+		// token was issued to. Tests override azp and aud to exercise the checks.
+		"aud": []string{"account", Audience},
 		"azp": "gnomonitoring-panel",
+		// Keycloak sets typ "Bearer" on an access token and "ID" on an ID token.
+		"typ": "Bearer",
 		"exp": now.Add(time.Hour).Unix(),
 		"iat": now.Unix(),
 	}
 	for k, v := range extra {
 		payload[k] = v
 	}
-
-	raw, err := jwt.Signed(signer).Claims(payload).Serialize()
-	if err != nil {
-		t.Fatalf("kctest: sign token: %v", err)
-	}
-	return raw
+	return payload
 }
 
 // AdminResourceAccess is the resource_access claim value a gnomonitoring admin

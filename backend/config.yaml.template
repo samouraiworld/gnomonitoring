@@ -1,7 +1,18 @@
 backend_port: "8989"
 metrics_port: 8888
+# Check this file before a deploy, with the image you are about to run:
+#   ./server -check-config   (exit 0: valid; 1: invalid, with the reason)
+# It checks this file only: not the database, not the Keycloak issuer.
+
+# dev_mode opens every authenticated route, /admin/* included. Startup refuses
+# it when keycloak_issuer or clerk_secret_key is set, or auth_provider is
+# "keycloak".
 dev_mode: false
-allow_origin: "http://localhost:3000"  # Comma-separated for multiple origins, e.g. "https://gnolove.world, https://memba.club"
+# Exact browser origins allowed by CORS, comma-separated, e.g.
+# "https://memba.club, https://panel.example.com". A request from any other
+# origin gets no Access-Control-Allow-Origin, even with a single origin listed.
+# "*" is accepted only with dev_mode: true.
+allow_origin: "http://localhost:3000"
 # Public API rate limit (per client IP). Unauthenticated routes only; values
 # <= 0 or absent use the defaults (10 req/s, burst 40). Read at startup.
 rate_limit_per_second: 10
@@ -15,9 +26,11 @@ trusted_proxy_header: ""
 # ---------------------------------------------------------------------------
 # Authentication
 # ---------------------------------------------------------------------------
-# auth_provider selects which identity provider protects the API.
+# auth_provider selects which identity provider protects the general routes.
 #   "clerk"    — the historical provider (default when this key is absent)
 #   "keycloak" — the samourai-app Keycloak realm
+# /admin/* accepts Keycloak tokens only, in both modes, issued to the
+# gnomonitoring-panel client (see keycloak_issuer).
 # Switching is a config edit, not a code change: both paths ship in the binary,
 # coordinate provider changes with the panel; see docs/authentication.md.
 auth_provider: "clerk"
@@ -26,7 +39,8 @@ auth_provider: "clerk"
 clerk_secret_key: "sk_test...."  # change me
 # Admin access: set { "role": "admin" } in Clerk dashboard → User → Public metadata
 
-# --- Keycloak (required when auth_provider: keycloak) ---
+# --- Keycloak (required when auth_provider: keycloak; /admin/* needs it in both
+# modes and answers 503 without it) ---
 keycloak_issuer: ""  # e.g. "https://auth.kodera.io/realms/samourai-app"
 # Admin access: assign the "admin" role scoped to the gnomonitoring-panel
 # CLIENT — Keycloak admin console → Clients → gnomonitoring-panel → Users in
@@ -42,13 +56,26 @@ keycloak_issuer: ""  # e.g. "https://auth.kodera.io/realms/samourai-app"
 # never dual-accept. Defaults to true when absent.
 keycloak_clerk_fallback: true
 
-# keycloak_allowed_clients restricts which realm clients' tokens are accepted.
-# samourai-app is shared by multiple clients, so without this every present and
-# future client in the realm could authenticate here. Defaults to
-# ["gnomonitoring-panel"]; add only actual client IDs reviewed for a completed
-# migration. An empty list accepts any client in the realm — deliberate opt-out only.
+# keycloak_allowed_clients restricts which realm clients' tokens are accepted
+# (token azp) in keycloak mode, and is checked on /admin/* in both modes
+# (/admin/* also requires azp gnomonitoring-panel). samourai-app is shared by
+# multiple clients, so without this every present and future client in the
+# realm could authenticate here. Defaults to ["gnomonitoring-panel"] when
+# absent; keep it that way unless another client's Keycloak use has been
+# reviewed. [] also means that default; a list of blank entries stops startup.
 keycloak_allowed_clients:
   - "gnomonitoring-panel"
+
+# keycloak_audience must be one of the "aud" values of every Keycloak token, so
+# a token minted for another service of the realm is refused here. Required
+# whenever keycloak_issuer is set: startup stops without it.
+# Add an audience mapper to the gnomonitoring-panel client first (Clients →
+# gnomonitoring-panel → Client scopes → gnomonitoring-panel-dedicated → Add
+# mapper → By configuration → Audience; included custom audience
+# "gnomonitoring-api", add to access token on), check a fresh panel token
+# carries it, then set this key and restart. Without the mapper, every Keycloak
+# token gets 401. Every client in keycloak_allowed_clients needs that mapper.
+keycloak_audience: "gnomonitoring-api"
 
 token_telegram_validator: ""
 token_telegram_govdao: ""

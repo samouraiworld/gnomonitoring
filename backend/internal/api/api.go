@@ -1321,32 +1321,54 @@ func GetChainHealth(w http.ResponseWriter, r *http.Request, db *gorm.DB, chainID
 }
 
 // ======================CORS=============================================
+
+// EnableCORS sets the CORS response headers. Access-Control-Allow-Origin is
+// sent only when the request's Origin exactly matches an entry of
+// allow_origin, or as "*" when allow_origin lists "*" (dev setups). The
+// request Origin is never echoed without a match, whatever the number of
+// configured origins. Vary: Origin is always set, because the response depends
+// on the request Origin. No Access-Control-Allow-Credentials: credentials
+// travel only in the Authorization header.
 func EnableCORS(w http.ResponseWriter, r ...*http.Request) {
 	origin := ""
 	if len(r) > 0 && r[0] != nil {
 		origin = r[0].Header.Get("Origin")
 	}
 
-	// Match the request origin against the allowed list.
-	// If no match and there's only one allowed origin, fall back to that
-	// (backward compatible with single-origin configs).
-	allowedOrigin := ""
-	if len(internal.Config.AllowedOrigins) == 1 {
-		allowedOrigin = internal.Config.AllowedOrigins[0]
-	} else {
-		for _, ao := range internal.Config.AllowedOrigins {
-			if ao == origin {
-				allowedOrigin = ao
-				break
+	h := w.Header()
+	if allowed := allowedOrigin(origin); allowed != "" {
+		h.Set("Access-Control-Allow-Origin", allowed)
+	}
+	addVaryOrigin(h)
+	h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Forwarded-Proto, X-Forwarded-Host")
+	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+}
+
+// allowedOrigin returns the Access-Control-Allow-Origin value for a request
+// Origin, or "" when none must be sent.
+func allowedOrigin(origin string) string {
+	for _, ao := range internal.AllowedOriginsSnapshot() {
+		if ao == "*" {
+			return "*"
+		}
+		if origin != "" && ao == origin {
+			return origin
+		}
+	}
+	return ""
+}
+
+// addVaryOrigin adds "Origin" to the Vary header once: EnableCORS can run
+// more than once for one request (corsThenAuth, then the handler itself).
+func addVaryOrigin(h http.Header) {
+	for _, v := range h.Values("Vary") {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), "Origin") {
+				return
 			}
 		}
 	}
-
-	if allowedOrigin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
-	}
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Forwarded-Proto, X-Forwarded-Host")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	h.Add("Vary", "Origin")
 }
 
 // corsThenAuth runs EnableCORS and short-circuits OPTIONS preflight with
