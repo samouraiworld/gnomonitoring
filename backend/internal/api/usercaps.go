@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -18,33 +19,65 @@ const (
 	maxAlertContactsPerAddress = 100
 )
 
-// userCapReached answers 409 and returns true when userID already owns limit
-// rows as counted by count. Outside user_identity gno_address it never
-// refuses. A few concurrent creates may pass the cap together; the
-// per-address rate limit bounds that.
-func userCapReached(w http.ResponseWriter, db *gorm.DB, userID, what string, limit int64,
-	count func(*gorm.DB, string) (int64, error)) bool {
+// userCap is one per-address cap: what it counts, its limit and how to count.
+type userCap struct {
+	what  string
+	limit int64
+	count func(*gorm.DB, string) (int64, error)
+}
+
+var (
+	webhookCap      = userCap{"webhooks", maxWebhooksPerAddress, database.CountUserWebhooks}
+	alertContactCap = userCap{"alert contacts", maxAlertContactsPerAddress, database.CountUserAlertContacts}
+)
+
+// errCapReached is returned by insertWithinCap when the address is at its cap.
+var errCapReached = errors.New("cap reached")
+
+// capReached answers 409 and returns true when userID already owns c.limit
+// rows. Outside user_identity gno_address it never refuses. It is a fast
+// early check (e.g. before a sample message is sent); insertWithinCap is the
+// one that holds under concurrent requests.
+func capReached(w http.ResponseWriter, db *gorm.DB, userID string, c userCap) bool {
 	if !walletIdentityMode.Load() {
 		return false
 	}
-	n, err := count(db, userID)
+	n, err := c.count(db, userID)
 	if err != nil {
 		http.Error(w, "Database error: "+err.Error(), http.StatusInternalServerError)
 		return true
 	}
-	if n >= limit {
-		http.Error(w, fmt.Sprintf("Limit reached: at most %d %s per address", limit, what), http.StatusConflict)
+	if n >= c.limit {
+		writeCapReached(w, c)
 		return true
 	}
 	return false
 }
 
-// webhookCapReached is userCapReached for GovDAO and validator webhooks.
-func webhookCapReached(w http.ResponseWriter, db *gorm.DB, userID string) bool {
-	return userCapReached(w, db, userID, "webhooks", maxWebhooksPerAddress, database.CountUserWebhooks)
+// insertWithinCap runs insert. With user_identity gno_address it first takes
+// a transaction-scoped lock for userID, counts again and returns
+// errCapReached at the cap, so concurrent creates of one address cannot pass
+// it together. Outside that mode it is insert(db), as before.
+func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB) error) error {
+	if !walletIdentityMode.Load() {
+		return insert(db)
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?))`, "gnomonitoring-user-cap:"+userID).Error; err != nil {
+			return fmt.Errorf("lock user cap: %w", err)
+		}
+		n, err := c.count(tx, userID)
+		if err != nil {
+			return err
+		}
+		if n >= c.limit {
+			return errCapReached
+		}
+		return insert(tx)
+	})
 }
 
-// alertContactCapReached is userCapReached for alert contacts.
-func alertContactCapReached(w http.ResponseWriter, db *gorm.DB, userID string) bool {
-	return userCapReached(w, db, userID, "alert contacts", maxAlertContactsPerAddress, database.CountUserAlertContacts)
+// writeCapReached answers 409 for cap c.
+func writeCapReached(w http.ResponseWriter, c userCap) {
+	http.Error(w, fmt.Sprintf("Limit reached: at most %d %s per address", c.limit, c.what), http.StatusConflict)
 }

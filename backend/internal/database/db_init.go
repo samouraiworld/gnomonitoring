@@ -59,12 +59,12 @@ type ParticipationRate struct {
 
 // User is one alerts account. Name and Email are nil for a wallet user
 // (user_identity gno_address): wallet users never give gnomonitoring an email.
-// Both columns are nullable and email is no longer unique
-// (ApplyUsersNullableIdentityMigration).
+// Both columns are nullable (ApplyUsersNullableIdentityMigration); a non-NULL
+// email stays unique.
 type User struct {
 	UserID    string    `gorm:"primaryKey;column:user_id" json:"user_id"`
 	Name      *string   `gorm:"column:nameuser" json:"name"`
-	Email     *string   `gorm:"column:email" json:"email"`
+	Email     *string   `gorm:"column:email;uniqueIndex" json:"email"`
 	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
 }
 type HourReport struct {
@@ -206,46 +206,18 @@ type AdminConfig struct {
 }
 
 // ApplyUsersNullableIdentityMigration makes users.email and users.nameuser
-// nullable and drops the unique index (or constraint) on users.email, so wallet
-// users, who have no email, can be stored: two empty emails would collide.
-// GORM AutoMigrate never drops an index and is not relied on for NOT NULL. It
-// is idempotent and runs in one transaction.
+// nullable, so wallet users, who give no email and no name, can be stored with
+// NULL. The unique index on users.email is kept: Postgres treats NULLs as
+// distinct, so any number of wallet users fit, and two accounts still cannot
+// share a non-NULL email. Explicit because GORM AutoMigrate is not relied on
+// for NOT NULL. Idempotent.
 func ApplyUsersNullableIdentityMigration(db *gorm.DB) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		// Unique single-column indexes on users.email, whatever their name:
-		// GORM's uniqueIndex tag made idx_users_email, a unique tag would
-		// have made a uni_users_email constraint.
-		var names []string
-		err := tx.Raw(`
-			SELECT i.relname
-			FROM pg_index x
-			JOIN pg_class i ON i.oid = x.indexrelid
-			JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = x.indkey[0]
-			WHERE x.indrelid = 'users'::regclass
-			  AND x.indisunique AND NOT x.indisprimary
-			  AND x.indnatts = 1
-			  AND a.attname = 'email'`).Scan(&names).Error
-		if err != nil {
-			return fmt.Errorf("find unique indexes on users.email: %w", err)
+	for _, column := range []string{"email", "nameuser"} {
+		if err := db.Exec(`ALTER TABLE users ALTER COLUMN ` + column + ` DROP NOT NULL`).Error; err != nil {
+			return fmt.Errorf("users.%s drop not null: %w", column, err)
 		}
-		for _, name := range names {
-			quoted := `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-			// A constraint owns its index: drop the constraint when there is
-			// one, then the index if it still exists.
-			if err := tx.Exec(`ALTER TABLE users DROP CONSTRAINT IF EXISTS ` + quoted).Error; err != nil {
-				return fmt.Errorf("drop constraint %s: %w", name, err)
-			}
-			if err := tx.Exec(`DROP INDEX IF EXISTS ` + quoted).Error; err != nil {
-				return fmt.Errorf("drop index %s: %w", name, err)
-			}
-		}
-		for _, column := range []string{"email", "nameuser"} {
-			if err := tx.Exec(`ALTER TABLE users ALTER COLUMN ` + column + ` DROP NOT NULL`).Error; err != nil {
-				return fmt.Errorf("users.%s drop not null: %w", column, err)
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // ApplyMultiChainMigrations adds chain_id columns to existing tables when upgrading

@@ -143,12 +143,12 @@ func TestRequireWalletProof(t *testing.T) {
 		claims *keycloakauth.Claims
 		want   string
 	}{
-		"adena session with an address":          {&keycloakauth.Claims{IdentityProvider: "adena", GnoAddress: addr}, addr},
-		"G2-T1 google session with an address":   {&keycloakauth.Claims{IdentityProvider: "google", GnoAddress: addr}, ""},
-		"password session (no idp) with address": {&keycloakauth.Claims{GnoAddress: addr}, ""},
+		"adena session with an address":          {&keycloakauth.Claims{IdentityProvider: "adena", GnoAddress: keycloakauth.LenientString(addr)}, addr},
+		"G2-T1 google session with an address":   {&keycloakauth.Claims{IdentityProvider: "google", GnoAddress: keycloakauth.LenientString(addr)}, ""},
+		"password session (no idp) with address": {&keycloakauth.Claims{GnoAddress: keycloakauth.LenientString(addr)}, ""},
 		"G2-T2 adena session without an address": {&keycloakauth.Claims{IdentityProvider: "adena"}, ""},
-		"adena session, non-canonical address":   {&keycloakauth.Claims{IdentityProvider: "adena", GnoAddress: strings.ToUpper(addr)}, ""},
-		"idp case differs":                       {&keycloakauth.Claims{IdentityProvider: "Adena", GnoAddress: addr}, ""},
+		"adena session, non-canonical address":   {&keycloakauth.Claims{IdentityProvider: "adena", GnoAddress: keycloakauth.LenientString(strings.ToUpper(addr))}, ""},
+		"idp case differs":                       {&keycloakauth.Claims{IdentityProvider: "Adena", GnoAddress: keycloakauth.LenientString(addr)}, ""},
 		"no claims":                              {nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -240,6 +240,17 @@ func TestWalletMode_AdminRoutesUnchanged(t *testing.T) {
 	assert.Equal(t, http.StatusOK, serve(admin, http.MethodGet, "/admin/status", "Bearer "+keycloakAdminToken(t, realm, keycloakauth.PanelClientID), nil).Code)
 	assert.Equal(t, http.StatusUnauthorized, serve(admin, http.MethodGet, "/admin/status",
 		"Bearer "+walletToken(t, realm, addr, map[string]any{"resource_access": kctest.AdminResourceAccess()}), nil).Code)
+
+	// A wallet claim of an unexpected JSON type (e.g. a multivalued mapper)
+	// neither breaks the panel's tokens nor passes as a wallet proof.
+	odd := map[string]any{"idp": []string{"adena"}, "gno_address": []string{addr}}
+	panelToken := realm.Token(t, "kc-admin", map[string]any{
+		"azp": keycloakauth.PanelClientID, "resource_access": kctest.AdminResourceAccess(),
+		"idp": odd["idp"], "gno_address": odd["gno_address"],
+	})
+	assert.Equal(t, http.StatusOK, serve(admin, http.MethodGet, "/admin/status", "Bearer "+panelToken, nil).Code)
+	assertWalletProofRequired(t, serve(auth.general(userIDEcho), http.MethodGet, "/users",
+		"Bearer "+walletToken(t, realm, addr, odd), nil))
 }
 
 // G2-T3: every route that keys rows by a user goes through the wallet proof
@@ -321,6 +332,17 @@ func TestWalletMode_UsersWithoutEmail(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, user.Email)
 
+	// A row re-keyed at the cutover keeps its Clerk-era email and name until
+	// the wallet user sends PUT /users, which erases them.
+	addrC := gnoAddress(t, 0xC3)
+	require.NoError(t, database.InsertUser(addrC, "old@example.com", "Old name", db))
+	w = serve(mux, http.MethodPut, "/users", "Bearer "+walletToken(t, realm, addrC, nil), body)
+	require.Equal(t, http.StatusOK, w.Code)
+	user, err = database.GetUserById(db, addrC)
+	require.NoError(t, err)
+	assert.Nil(t, user.Email)
+	assert.Nil(t, user.Name)
+
 	w = serve(mux, http.MethodGet, "/users", "Bearer "+walletToken(t, realm, addrA, nil), nil)
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.JSONEq(t, fmt.Sprintf(`{"user_id":%q,"name":null,"email":null,"created_at":"0001-01-01T00:00:00Z"}`, addrA), w.Body.String())
@@ -342,27 +364,93 @@ func TestWalletMode_AlertContactCap(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 }
 
-func TestWebhookCapReached(t *testing.T) {
-	db := testoutils.NewTestDB(t)
-	addr := gnoAddress(t, 0xE1)
-	for i := 0; i < maxWebhooksPerAddress; i++ {
+// fillWebhooks gives addr n webhooks, GovDAO and validator alternately.
+func fillWebhooks(t *testing.T, db *gorm.DB, addr string, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
 		url := fmt.Sprintf("https://discord.com/api/webhooks/%d/x", i)
 		if i%2 == 0 {
 			require.NoError(t, database.InsertMonitoringWebhook(addr, url, "d", "discord", "test12", db))
 		} else {
-			require.NoError(t, database.InsertWebhook(addr, url, "d", "discord", "test12", db))
+			chain := "test12"
+			require.NoError(t, database.InsertWebhook(addr, url, "d", "discord", &chain, db))
 		}
 	}
+}
+
+// Both webhook create routes refuse the 51st webhook of an address.
+func TestWalletMode_WebhookCap(t *testing.T) {
+	realm, mux, db := walletModeMux(t)
+	internal.Config.Chains = map[string]*internal.ChainConfig{"test12": {Enabled: true}}
+	addr := gnoAddress(t, 0xE1)
+	fillWebhooks(t, db, addr, maxWebhooksPerAddress)
+	body := []byte(`{"url":"https://discord.com/api/webhooks/9/new","type":"discord","description":"d","chain_id":"test12"}`)
+
+	for _, path := range []string{"/webhooks/validator", "/webhooks/govdao"} {
+		t.Run(path, func(t *testing.T) {
+			w := serve(mux, http.MethodPost, path, "Bearer "+walletToken(t, realm, addr, nil), body)
+			assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "Limit reached")
+		})
+	}
+	n, err := database.CountUserWebhooks(db, addr)
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxWebhooksPerAddress), n)
+
+	// Below the cap, a validator webhook is created, also when the user's
+	// hour_reports row already exists (the insert runs in the cap's
+	// transaction).
+	other := gnoAddress(t, 0xE2)
+	require.NoError(t, database.InsertWalletUser(other, db))
+	w := serve(mux, http.MethodPost, "/webhooks/validator", "Bearer "+walletToken(t, realm, other, nil), body)
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	n, err = database.CountUserWebhooks(db, other)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+}
+
+// Concurrent creates of one address cannot pass the cap together.
+func TestInsertWithinCap_Concurrent(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	addr := gnoAddress(t, 0xE3)
+	fillWebhooks(t, db, addr, maxWebhooksPerAddress-1)
+	walletIdentityMode.Store(true)
 	t.Cleanup(func() { walletIdentityMode.Store(false) })
 
-	walletIdentityMode.Store(false)
-	assert.False(t, webhookCapReached(httptest.NewRecorder(), db, addr), "clerk_user_id mode has no cap")
+	const workers = 20
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func(i int) {
+			errs <- insertWithinCap(db, addr, webhookCap, func(tx *gorm.DB) error {
+				url := fmt.Sprintf("https://discord.com/api/webhooks/race-%d/x", i)
+				return database.InsertMonitoringWebhook(addr, url, "d", "discord", "test12", tx)
+			})
+		}(i)
+	}
+	created := 0
+	for i := 0; i < workers; i++ {
+		err := <-errs
+		if err == nil {
+			created++
+			continue
+		}
+		require.ErrorIs(t, err, errCapReached)
+	}
+	assert.Equal(t, 1, created)
+	n, err := database.CountUserWebhooks(db, addr)
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxWebhooksPerAddress), n)
+}
 
-	walletIdentityMode.Store(true)
-	w := httptest.NewRecorder()
-	assert.True(t, webhookCapReached(w, db, addr))
-	assert.Equal(t, http.StatusConflict, w.Code)
-	assert.False(t, webhookCapReached(httptest.NewRecorder(), db, gnoAddress(t, 0xE2)))
+// clerk_user_id mode has no cap.
+func TestInsertWithinCap_ClerkModeUnlimited(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	fillWebhooks(t, db, "user_2abc", maxWebhooksPerAddress)
+	require.False(t, walletIdentityMode.Load())
+	assert.False(t, capReached(httptest.NewRecorder(), db, "user_2abc", webhookCap))
+	require.NoError(t, insertWithinCap(db, "user_2abc", webhookCap, func(tx *gorm.DB) error {
+		return database.InsertMonitoringWebhook("user_2abc", "https://discord.com/api/webhooks/x/y", "d", "discord", "test12", tx)
+	}))
 }
 
 // Each address has its own budget on the user routes.
@@ -392,7 +480,7 @@ func TestAuthUserIDFromContext_WalletModeFailsClosed(t *testing.T) {
 	walletIdentityMode.Store(true)
 
 	ctx := keycloakauth.NewClaimsContext(context.Background(), &keycloakauth.Claims{
-		Subject: "kc-sub", ClerkUserID: "user_2abc", IdentityProvider: "adena", GnoAddress: gnoAddress(t, 0x66),
+		Subject: "kc-sub", ClerkUserID: "user_2abc", IdentityProvider: "adena", GnoAddress: keycloakauth.LenientString(gnoAddress(t, 0x66)),
 	})
 	_, err := authUserIDFromContext(httptest.NewRequest(http.MethodGet, "/users", nil).WithContext(ctx))
 	require.Error(t, err)

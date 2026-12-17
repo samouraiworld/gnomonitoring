@@ -286,16 +286,20 @@ With `gno_address`, a request passes, in this order:
    own re-encoding). Otherwise `403 {"error":"wallet_proof_required"}`, which
    tells the app to run a wallet login. Neither claim is enough alone: a
    Google session of a user who linked a wallet carries `gno_address`.
-3. A per-address rate limit (5 requests per second, burst 20; `429`).
+3. A per-address rate limit (5 requests per second, burst 20; `429`). A
+   per-client-IP limit with the public routes' settings (`rate_limit_*`,
+   `trusted_proxy_header`) runs before step 1.
 
 The user id is then the proven address, never `sub` or `clerk_user_id`. Every
 route that keys rows by a user is in `userRoutePaths` (`internal/api/api.go`)
 and goes through this chain; a later route that keys data by a wallet (for
 example validator ownership) must call `requireWalletProof` too. Each address
 may own at most 50 webhooks (GovDAO and validator together) and 100 alert
-contacts (`409` beyond). `POST /users` and `PUT /users` ignore `email` and
-`name`: a wallet user's row has neither (`users.email` and `users.nameuser` are
-nullable and email is no longer unique since this version).
+contacts (`409` beyond; count and insert run under a per-address lock).
+`POST /users` and `PUT /users` ignore `email` and `name`: a wallet user's row
+has neither (`users.email` and `users.nameuser` are nullable since this
+version; a non-NULL email stays unique). `PUT /users` also erases an email or
+name left on a row re-keyed at the cutover.
 
 Startup and `-check-config` refuse:
 
@@ -308,10 +312,23 @@ Startup and `-check-config` refuse:
 - with `gno_address`, a client listed in both `keycloak_allowed_clients` and
   `keycloak_user_clients`.
 
-Realm prerequisite: every client in `keycloak_user_clients` needs the same
-audience mapper as the panel (`keycloak_audience`, e.g. `gnomonitoring-api`), and
-its tokens need the `idp` and `gno_address` claims (Adena identity provider and
-its mappers). Without the audience, every user-route request gets `401`.
+Realm prerequisites. This backend trusts the realm for what `gno_address`
+means: it checks that the session went through Adena (`idp`), not that this
+login proved this particular address. So, before `gno_address` is enabled:
+
+- `gno_address` is a user-profile attribute that users cannot edit (edit:
+  admin only, not shown on the account console or the review-profile step),
+  unmanaged attributes are off, and only the Adena identity provider mapper
+  writes it, in sync mode `force` so a relinked wallet replaces it (spec R5,
+  tests K-T2, K-T3);
+- `idp` comes from a user session note mapper (`identity_provider`), never from
+  a user attribute;
+- every client in `keycloak_user_clients` has the same audience mapper as the
+  panel (`keycloak_audience`, e.g. `gnomonitoring-api`). Without it, every
+  user-route request gets `401`.
+
+If any of these does not hold, a user who logs in with their own wallet could
+present another address and reach its alerts.
 
 Rollback: set `user_identity: clerk_user_id` (and the fallback back on if
 needed), restart, and reverse the cutover's re-keying.

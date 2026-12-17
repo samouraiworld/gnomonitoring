@@ -209,7 +209,7 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		w.Write([]byte("Webhook already exists"))
 		return
 	}
-	if webhookCapReached(w, db, webhook.UserID) {
+	if capReached(w, db, webhook.UserID, webhookCap) {
 		return
 	}
 
@@ -226,7 +226,13 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 
 	// If not exist insert (with chain_id support).
-	err = database.InsertWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, webhook.ChainID, db)
+	err = insertWithinCap(db, webhook.UserID, webhookCap, func(tx *gorm.DB) error {
+		return database.InsertWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, webhook.ChainID, tx)
+	})
+	if errors.Is(err, errCapReached) {
+		writeCapReached(w, webhookCap)
+		return
+	}
 	if err != nil {
 		log.Println("Insert error:", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -382,12 +388,14 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 		w.Write([]byte("Webhook already exists"))
 		return
 	}
-	if webhookCapReached(w, db, webhook.UserID) {
+	// ✅ If not exist insert
+	err = insertWithinCap(db, webhook.UserID, webhookCap, func(tx *gorm.DB) error {
+		return database.InsertMonitoringWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, chainID, tx)
+	})
+	if errors.Is(err, errCapReached) {
+		writeCapReached(w, webhookCap)
 		return
 	}
-
-	// ✅ If not exist insert
-	err = database.InsertMonitoringWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, chainID, db)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -583,7 +591,12 @@ func UpdateUserHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 
 	if walletIdentityMode.Load() {
-		// Nothing to update: a wallet user has no email and no name here.
+		// A wallet user has no email and no name here: whatever the body
+		// holds is ignored, and any left from before the cutover is erased.
+		if err := database.ClearUserProfile(db, userID); err != nil {
+			http.Error(w, "Failed to update user: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -707,10 +720,13 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		}
 	}
 
-	if alertContactCapReached(w, db, input.UserID) {
+	err = insertWithinCap(db, input.UserID, alertContactCap, func(tx *gorm.DB) error {
+		return database.InsertAlertContact(tx, input.UserID, input.Moniker, input.NameContact, input.MentionTag, input.IDwebhook)
+	})
+	if errors.Is(err, errCapReached) {
+		writeCapReached(w, alertContactCap)
 		return
 	}
-	err = database.InsertAlertContact(db, input.UserID, input.Moniker, input.NameContact, input.MentionTag, input.IDwebhook)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to insert alert contact: %v", err), http.StatusInternalServerError)
 		return

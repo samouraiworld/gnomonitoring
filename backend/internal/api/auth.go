@@ -111,19 +111,25 @@ func buildAuthSetup(ctx context.Context) (*authSetup, error) {
 }
 
 // walletUserRoutes builds the user-route protection of user_identity
-// gno_address: a Keycloak token from one of userClients (same discovery and
-// checks as /admin/*, another client list), then the wallet proof, then the
-// per-address rate limit. No Clerk fallback: a Clerk token cannot carry a
+// gno_address: a per-IP rate limit, a Keycloak token from one of userClients
+// (same discovery and checks as /admin/*, another client list), then the
+// wallet proof, then the per-address rate limit. No Clerk fallback: a Clerk token cannot carry a
 // wallet proof.
+//
+// A per-client-IP limit (the public routes' settings) runs first: an address
+// costs only a wallet, so the per-address limit alone does not bound one
+// client holding many addresses, nor requests whose token is refused.
 func walletUserRoutes(verifier *keycloakauth.LazyVerifier, userClients []string) (middleware, error) {
 	userVerifier, err := verifier.WithClients(userClients)
 	if err != nil {
 		return nil, err
 	}
-	limiter := newUserRateLimiter()
-	limiter.startCleanup(rateLimitCleanupInterval)
+	ipLimiter := newIPRateLimiter(internal.Config.RateLimitPerSecond, internal.Config.RateLimitBurst, internal.Config.TrustedProxyHeader)
+	ipLimiter.startCleanup(rateLimitCleanupInterval)
+	addrLimiter := newUserRateLimiter()
+	addrLimiter.startCleanup(rateLimitCleanupInterval)
 	return func(next http.Handler) http.Handler {
-		return userVerifier.Middleware(walletProofMiddleware(limiter.middleware(next)))
+		return ipLimiter.middleware(userVerifier.Middleware(walletProofMiddleware(addrLimiter.middleware(next))))
 	}, nil
 }
 

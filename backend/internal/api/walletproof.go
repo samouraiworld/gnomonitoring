@@ -52,13 +52,14 @@ func requireWalletProof(claims *keycloakauth.Claims) (string, error) {
 	if claims == nil {
 		return "", errWalletProofRequired
 	}
-	if claims.IdentityProvider != walletIdentityProvider {
+	if string(claims.IdentityProvider) != walletIdentityProvider {
 		return "", errWalletProofRequired
 	}
-	if !isCanonicalGnoAddress(claims.GnoAddress) {
+	addr := string(claims.GnoAddress)
+	if !isCanonicalGnoAddress(addr) {
 		return "", errWalletProofRequired
 	}
-	return claims.GnoAddress, nil
+	return addr, nil
 }
 
 // isCanonicalGnoAddress reports whether s is a gno address in its one

@@ -58,11 +58,11 @@ type Claims struct {
 	// IdentityProvider is the "idp" claim: the identity provider of the
 	// current Keycloak login session (user session note identity_provider),
 	// "adena" after a wallet login. Empty for a password session.
-	IdentityProvider string `json:"idp"`
+	IdentityProvider LenientString `json:"idp"`
 	// GnoAddress is the "gno_address" claim: the user attribute only the
 	// Adena identity provider mapper writes. Alone it is never a proof: a
 	// Google session of a linked user carries it too (see api.requireWalletProof).
-	GnoAddress string `json:"gno_address"`
+	GnoAddress LenientString `json:"gno_address"`
 	// Audience is the "aud" claim: the services the token is meant for.
 	// Keycloak sets "account" unless an audience mapper adds more; it is
 	// checked only against keycloak_audience (Policy.Audience).
@@ -71,6 +71,23 @@ type Claims struct {
 	// NOT consulted by IsAdmin: see PanelClientID.
 	RealmAccess    ClientRoles            `json:"realm_access"`
 	ResourceAccess map[string]ClientRoles `json:"resource_access"`
+}
+
+// LenientString decodes a claim that should be a JSON string. Any other JSON
+// value (array, number, object, null) decodes to "" instead of failing: the
+// wallet claims are read on every token, /admin/* included, so a realm mapper
+// set to multivalued or JSON must make the wallet proof fail (403), not every
+// token of the realm (401).
+type LenientString string
+
+func (s *LenientString) UnmarshalJSON(data []byte) error {
+	var v string
+	if json.Unmarshal(data, &v) != nil {
+		*s = ""
+		return nil
+	}
+	*s = LenientString(v)
+	return nil
 }
 
 // audience decodes the "aud" claim, which JWT permits to be either a single

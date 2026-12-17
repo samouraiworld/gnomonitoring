@@ -158,7 +158,10 @@ func InsertMonitoringWebhook(userID, url, description, typ, chainID string, db *
 		wh.ChainID = &chainID
 	}
 
-	if err := createHourReport(db, userID); err != nil {
+	// The user usually has an hour_reports row already. Insert it only when
+	// missing: a failed INSERT would abort the transaction the caller may run
+	// this in (insertWithinCap), and the webhook insert with it.
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&HourReport{UserID: userID}).Error; err != nil {
 		log.Printf("⚠️ createHourReport: %v", err)
 	}
 
@@ -318,6 +321,15 @@ func UpdateUser(db *gorm.DB, name, email, userID string) error {
 			"email":    email,
 		}).Error
 }
+
+// ClearUserProfile sets the email and name of userID to NULL: a wallet user
+// keeps none (rows re-keyed at the cutover may still carry the Clerk-era ones).
+func ClearUserProfile(db *gorm.DB, userID string) error {
+	return db.Model(&User{}).
+		Where("user_id = ?", userID).
+		Updates(map[string]interface{}{"nameuser": nil, "email": nil}).Error
+}
+
 func GetUserById(db *gorm.DB, userID string) (*User, error) {
 	var usr User
 	err := db.

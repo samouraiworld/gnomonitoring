@@ -35,55 +35,45 @@ func uniqueEmailIndexes(t *testing.T, db *gorm.DB) int {
 	return n
 }
 
-// A database created before wallet users had NOT NULL email and nameuser and
-// a unique index on email (GORM's idx_users_email), or a unique constraint.
-// The migration turns both shapes into nullable columns with no unique email,
-// and running it again changes nothing.
+// A database created before wallet users had NOT NULL email and nameuser. The
+// migration drops both NOT NULL, keeps the unique email index, and running it
+// again changes nothing. Wallet users (NULL email) do not collide; two
+// non-NULL equal emails still do.
 func TestApplyUsersNullableIdentityMigration(t *testing.T) {
-	for name, oldShape := range map[string][]string{
-		"unique index": {
-			`CREATE UNIQUE INDEX idx_users_email ON users (email)`,
-		},
-		"unique constraint": {
-			`ALTER TABLE users ADD CONSTRAINT uni_users_email UNIQUE (email)`,
-		},
+	db := testoutils.NewTestDB(t)
+	for _, stmt := range []string{
+		`ALTER TABLE users ALTER COLUMN email SET NOT NULL`,
+		`ALTER TABLE users ALTER COLUMN nameuser SET NOT NULL`,
 	} {
-		t.Run(name, func(t *testing.T) {
-			db := testoutils.NewTestDB(t)
-			for _, stmt := range append(oldShape,
-				`ALTER TABLE users ALTER COLUMN email SET NOT NULL`,
-				`ALTER TABLE users ALTER COLUMN nameuser SET NOT NULL`,
-			) {
-				require.NoError(t, db.Exec(stmt).Error, stmt)
-			}
-			require.NoError(t, database.InsertUser("user_clerk", "same@example.com", "Clerk user", db))
-			require.Equal(t, 1, uniqueEmailIndexes(t, db))
-			require.False(t, usersColumnNullable(t, db, "email"))
-
-			require.NoError(t, database.ApplyUsersNullableIdentityMigration(db))
-			require.NoError(t, database.ApplyUsersNullableIdentityMigration(db), "second run")
-
-			assert.Equal(t, 0, uniqueEmailIndexes(t, db))
-			assert.True(t, usersColumnNullable(t, db, "email"))
-			assert.True(t, usersColumnNullable(t, db, "nameuser"))
-
-			// Existing rows are kept as they were.
-			user, err := database.GetUserById(db, "user_clerk")
-			require.NoError(t, err)
-			require.NotNil(t, user.Email)
-			assert.Equal(t, "same@example.com", *user.Email)
-
-			// Two wallet users without email no longer collide.
-			require.NoError(t, database.InsertWalletUser("g1first", db))
-			require.NoError(t, database.InsertWalletUser("g1second", db))
-		})
+		require.NoError(t, db.Exec(stmt).Error, stmt)
 	}
+	require.NoError(t, database.InsertUser("user_clerk", "same@example.com", "Clerk user", db))
+	require.False(t, usersColumnNullable(t, db, "email"))
+
+	require.NoError(t, database.ApplyUsersNullableIdentityMigration(db))
+	require.NoError(t, database.ApplyUsersNullableIdentityMigration(db), "second run")
+
+	assert.True(t, usersColumnNullable(t, db, "email"))
+	assert.True(t, usersColumnNullable(t, db, "nameuser"))
+	assert.Equal(t, 1, uniqueEmailIndexes(t, db), "email stays unique")
+
+	// Existing rows are kept as they were.
+	user, err := database.GetUserById(db, "user_clerk")
+	require.NoError(t, err)
+	require.NotNil(t, user.Email)
+	assert.Equal(t, "same@example.com", *user.Email)
+
+	// Wallet users have NULL email: any number of them fit.
+	require.NoError(t, database.InsertWalletUser("g1first", db))
+	require.NoError(t, database.InsertWalletUser("g1second", db))
+	// A non-NULL email is still unique, as before.
+	require.Error(t, database.InsertUser("user_other", "same@example.com", "Other", db))
 }
 
 // A database created by this version has the new shape straight away.
 func TestNewSchemaUsersNullable(t *testing.T) {
 	db := testoutils.NewTestDB(t)
-	assert.Equal(t, 0, uniqueEmailIndexes(t, db))
+	assert.Equal(t, 1, uniqueEmailIndexes(t, db))
 	assert.True(t, usersColumnNullable(t, db, "email"))
 	assert.True(t, usersColumnNullable(t, db, "nameuser"))
 }
