@@ -31,6 +31,9 @@ var (
 	alertContactCap = userCap{"alert contacts", maxAlertContactsPerAddress, database.CountUserAlertContacts}
 )
 
+// userCapLockClass is the first key of the per-address cap advisory lock.
+const userCapLockClass int32 = 0x67_63_61_70 // "gcap"
+
 // errCapReached is returned by insertWithinCap when the address is at its cap.
 var errCapReached = errors.New("cap reached")
 
@@ -63,7 +66,9 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		return insert(db)
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?))`, "gnomonitoring-user-cap:"+userID).Error; err != nil {
+		// Two-key form: its own lock space, apart from the single-key
+		// advisory locks used elsewhere (realm usage).
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?, hashtext(?))`, userCapLockClass, userID).Error; err != nil {
 			return fmt.Errorf("lock user cap: %w", err)
 		}
 		n, err := c.count(tx, userID)

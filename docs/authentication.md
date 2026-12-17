@@ -288,7 +288,9 @@ With `gno_address`, a request passes, in this order:
    Google session of a user who linked a wallet carries `gno_address`.
 3. A per-address rate limit (5 requests per second, burst 20; `429`). A
    per-client-IP limit with the public routes' settings (`rate_limit_*`,
-   `trusted_proxy_header`) runs before step 1.
+   `trusted_proxy_header`) runs before step 1. Behind a reverse proxy, set
+   `trusted_proxy_header` before enabling `gno_address`: without it every
+   user shares the proxy's single budget.
 
 The user id is then the proven address, never `sub` or `clerk_user_id`. Every
 route that keys rows by a user is in `userRoutePaths` (`internal/api/api.go`)
@@ -325,7 +327,11 @@ login proved this particular address. So, before `gno_address` is enabled:
   a user attribute;
 - every client in `keycloak_user_clients` has the same audience mapper as the
   panel (`keycloak_audience`, e.g. `gnomonitoring-api`). Without it, every
-  user-route request gets `401`.
+  user-route request gets `401`;
+- the user clients get no `offline_access` (spec R23), no token exchange and no
+  impersonation, and only realm administrators can change their mappers and
+  client scopes: any of these can mint a token whose `idp` and `gno_address`
+  no wallet login of that session produced.
 
 If any of these does not hold, a user who logs in with their own wallet could
 present another address and reach its alerts.

@@ -210,9 +210,21 @@ type AdminConfig struct {
 // NULL. The unique index on users.email is kept: Postgres treats NULLs as
 // distinct, so any number of wallet users fit, and two accounts still cannot
 // share a non-NULL email. Explicit because GORM AutoMigrate is not relied on
-// for NOT NULL. Idempotent.
+// for NOT NULL. Idempotent: a column already nullable is not altered, so a
+// restart takes no ACCESS EXCLUSIVE lock on users.
 func ApplyUsersNullableIdentityMigration(db *gorm.DB) error {
 	for _, column := range []string{"email", "nameuser"} {
+		var nullable string
+		err := db.Raw(`
+			SELECT is_nullable FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = ?`, column).
+			Scan(&nullable).Error
+		if err != nil {
+			return fmt.Errorf("users.%s nullability check: %w", column, err)
+		}
+		if nullable == "YES" {
+			continue
+		}
 		if err := db.Exec(`ALTER TABLE users ALTER COLUMN ` + column + ` DROP NOT NULL`).Error; err != nil {
 			return fmt.Errorf("users.%s drop not null: %w", column, err)
 		}
