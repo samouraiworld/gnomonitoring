@@ -103,6 +103,16 @@ type WebhookValidator struct {
 	Type        string    `gorm:"column:type;not null;check:type IN ('discord','slack')" `
 	ChainID     *string   `gorm:"column:chain_id;default:null" json:"chain_id"`
 }
+// WalletCreateEvent records one row created on a user route with
+// user_identity gno_address (a webhook or an alert contact). The table is
+// append-only apart from pruning events older than the quota window, so
+// deleting the row an event records does not give its quota back.
+type WalletCreateEvent struct {
+	ID        int64     `gorm:"primaryKey;autoIncrement;column:id"`
+	UserID    string    `gorm:"column:user_id;not null;index:idx_wallet_create_events_user_created,priority:1"`
+	CreatedAt time.Time `gorm:"column:created_at;not null;index:idx_wallet_create_events_created;index:idx_wallet_create_events_user_created,priority:2"`
+}
+
 type DailyParticipation struct {
 	ID             uint64    `gorm:"column:id;primaryKey;autoIncrement"`
 	Date           time.Time `gorm:"column:date"`
@@ -518,7 +528,7 @@ func InitDB(dsn string) (*gorm.DB, error) {
 		&User{}, &AlertContact{}, &WebhookValidator{},
 		&WebhookGovDAO{}, &HourReport{},
 		&DailyParticipation{}, &DailyParticipationAgrega{}, &AlertLog{}, &AddrMoniker{}, &Govdao{}, &Telegram{}, &TelegramHourReport{}, &TelegramValidatorSub{},
-		&AdminConfig{},
+		&AdminConfig{}, &WalletCreateEvent{},
 	)
 	if err != nil {
 		return nil, err

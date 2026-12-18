@@ -199,7 +199,8 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		Find(&exists).Error
 
 	if err != nil {
-		http.Error(w, "Database error: "+err.Error(), http.StatusInternalServerError)
+		log.Printf("[govdao] webhook duplicate check: %v", err)
+		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
 
@@ -213,31 +214,18 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		return
 	}
 
-	// Send a sample proposal for the webhook's chain (chain_id is required, see above).
-	chainIDForSample := *webhook.ChainID
-
-	govdaolist, err := database.GetLastGovDaoInfoByChain(db, chainIDForSample)
-	if err != nil {
-		http.Error(w, "error get lastID GovDao: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := internal.SendReportGovdao(chainIDForSample, govdaolist.Id, govdaolist.Title, govdaolist.Url, govdaolist.Tx, webhook.Type, webhook.URL); err != nil {
-		log.Printf("❌ SendReportGovdao: %v", err)
-	}
-
 	// If not exist insert (with chain_id support).
 	err = insertWithinCap(db, webhook.UserID, webhookCap, func(tx *gorm.DB) error {
 		return database.InsertWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, webhook.ChainID, tx)
 	})
-	if errors.Is(err, errCapReached) {
-		writeCapReached(w, webhookCap)
+	if writeInsertWithinCapError(w, err, webhookCap) {
 		return
 	}
-	if err != nil {
-		log.Println("Insert error:", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+
+	// Send a sample proposal for the webhook's chain (chain_id is required,
+	// see above), only once the webhook is stored: a refused or failed create
+	// posts nothing.
+	sendGovdaoSampleBestEffort(db, webhook.UserID, *webhook.ChainID, webhook.Type, webhook.URL)
 
 	w.WriteHeader(http.StatusCreated)
 	w.Write([]byte("Webhook created successfully"))
@@ -379,7 +367,8 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 		Find(&exists).Error
 
 	if err != nil {
-		http.Error(w, "Database error: "+err.Error(), http.StatusInternalServerError)
+		log.Printf("[validator] webhook duplicate check: %v", err)
+		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
 	if exists {
@@ -392,12 +381,7 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 	err = insertWithinCap(db, webhook.UserID, webhookCap, func(tx *gorm.DB) error {
 		return database.InsertMonitoringWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, chainID, tx)
 	})
-	if errors.Is(err, errCapReached) {
-		writeCapReached(w, webhookCap)
-		return
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if writeInsertWithinCapError(w, err, webhookCap) {
 		return
 	}
 
@@ -711,7 +695,8 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		if err := db.Model(&database.WebhookValidator{}).
 			Where("id = ? AND user_id = ?", input.IDwebhook, userID).
 			Count(&count).Error; err != nil {
-			http.Error(w, fmt.Sprintf("Failed to verify webhook: %v", err), http.StatusInternalServerError)
+			log.Printf("[alert-contacts] webhook ownership check: %v", err)
+			http.Error(w, "Database error", http.StatusInternalServerError)
 			return
 		}
 		if count == 0 {
@@ -723,12 +708,7 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 	err = insertWithinCap(db, input.UserID, alertContactCap, func(tx *gorm.DB) error {
 		return database.InsertAlertContact(tx, input.UserID, input.Moniker, input.NameContact, input.MentionTag, input.IDwebhook)
 	})
-	if errors.Is(err, errCapReached) {
-		writeCapReached(w, alertContactCap)
-		return
-	}
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to insert alert contact: %v", err), http.StatusInternalServerError)
+	if writeInsertWithinCapError(w, err, alertContactCap) {
 		return
 	}
 
@@ -1674,6 +1654,9 @@ var userRoutePaths = []string{
 // registerUserRoutes registers the user routes on mux, behind auth.general
 // (no protection in dev_mode).
 func registerUserRoutes(mux *http.ServeMux, db *gorm.DB, auth *authSetup) {
+	if walletIdentityMode.Load() {
+		startWalletCreateEventPruner(db)
+	}
 	// Create handler wrapper function
 	webhookGovDAOHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {

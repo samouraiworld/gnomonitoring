@@ -298,10 +298,35 @@ and goes through this chain; a later route that keys data by a wallet (for
 example validator ownership) must call `requireWalletProof` too. Each address
 may own at most 50 webhooks (GovDAO and validator together) and 100 alert
 contacts (`409` beyond; count and insert run under a per-address lock).
+Creates are also counted, in the append-only table `wallet_create_events`
+(one row per webhook or alert contact created; deleting the row does not give
+the create back, nor does deleting the account; events older than one hour are
+deleted on the next create and every 10 minutes).
+Within one hour, all addresses together may make at most 200 creates and one
+address at most 20; past that the create routes answer
+`429 {"error":"global_quota_reached"}` or `429 {"error":"address_quota_reached"}`
+with `Retry-After: 600`. Count and insert run under a global lock in the same
+transaction, after the per-address cap; a create that waits more than 3 seconds
+for either lock gets `429 {"error":"quota_busy"}` with `Retry-After: 5`. The
+quota bounds what one person with many free wallets can add, and with it how
+fast outbound alert work can grow; the per-address share keeps one wallet from
+using it up alone. Many wallets together still can (10 suffice), which blocks
+wallet creates until the hour passes: the quota trades that for bounded growth.
+A refusal at the global quota is logged (at most once a minute) so an operator
+sees it. The quota counts creates only: changing an existing webhook's URL
+(`PUT`) is limited by the request rate limit alone.
 `POST /users` and `PUT /users` ignore `email` and `name`: a wallet user's row
 has neither (`users.email` and `users.nameuser` are nullable since this
 version; a non-NULL email stays unique). `PUT /users` also erases an email or
 name left on a row re-keyed at the cutover.
+
+In every `user_identity` mode, a new GovDAO webhook receives a sample of the
+latest proposal only once it is stored, and only within a sample budget: 3 in a
+row per user, then one per 10 minutes, and 20 in a row for all users together,
+then one per 30 seconds. Past the budget the webhook is still created (`201`)
+and the sample is skipped and logged. The budget is kept in memory per
+process: with several backend instances, each has its own. This keeps create/delete loops from making
+the server post to Discord or Slack once per request.
 
 Startup and `-check-config` refuse:
 

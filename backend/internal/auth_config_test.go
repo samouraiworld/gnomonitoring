@@ -394,3 +394,17 @@ func TestValidateAuthConfig_AudienceRequiredWithIssuer(t *testing.T) {
 	c := config{AuthProvider: AuthProviderClerk}
 	assert.NoError(t, validateAuthConfig(&c))
 }
+
+// authKeysOf compares client lists without losing information: a single
+// client id holding a comma is not the same list as two client ids.
+func TestAuthKeysOf_ListsLossless(t *testing.T) {
+	joined := config{KeycloakAllowedClients: []string{"a,b"}, KeycloakUserClients: []string{"c,d"}}
+	split := config{KeycloakAllowedClients: []string{"a", "b"}, KeycloakUserClients: []string{"c", "d"}}
+	if authKeysOf(&joined) == authKeysOf(&split) {
+		t.Fatal(`authKeysOf treats ["a,b"] and ["a","b"] as the same list`)
+	}
+	same := config{KeycloakAllowedClients: []string{"a", "b"}, KeycloakUserClients: []string{"c", "d"}}
+	if authKeysOf(&same) != authKeysOf(&split) {
+		t.Fatal("authKeysOf differs for equal lists")
+	}
+}
