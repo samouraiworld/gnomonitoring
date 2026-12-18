@@ -220,11 +220,6 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	if writeInsertWithinCapError(w, err, webhookCap) {
 		return
 	}
-	if err != nil {
-		log.Println("Insert error:", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 
 	// Send a sample proposal for the webhook's chain (chain_id is required,
 	// see above), only once the webhook is stored: a refused or failed create
@@ -385,10 +380,6 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 		return database.InsertMonitoringWebhook(webhook.UserID, webhook.URL, webhook.Description, webhook.Type, chainID, tx)
 	})
 	if writeInsertWithinCapError(w, err, webhookCap) {
-		return
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -715,10 +706,6 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		return database.InsertAlertContact(tx, input.UserID, input.Moniker, input.NameContact, input.MentionTag, input.IDwebhook)
 	})
 	if writeInsertWithinCapError(w, err, alertContactCap) {
-		return
-	}
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to insert alert contact: %v", err), http.StatusInternalServerError)
 		return
 	}
 

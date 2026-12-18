@@ -9,12 +9,16 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
-- **Global quota on wallet-mode creates** — with `user_identity: gno_address`,
-  all wallet addresses together may create at most 200 webhooks and alert
-  contacts per hour; past that the create routes answer
-  `429 {"error":"global_quota_reached"}` (`Retry-After: 600`). The per-address
-  caps alone did not stop one person with many wallets. `clerk_user_id` mode is
-  unchanged.
+- **Create quota on wallet-mode user routes** — with
+  `user_identity: gno_address`, every webhook or alert contact created is
+  recorded in the new append-only table `wallet_create_events` (created at
+  startup; deleting a row does not give its create back). Within one hour all
+  wallet addresses together may make 200 creates and one address 20; past that
+  the create routes answer `429` `global_quota_reached` or
+  `address_quota_reached` (`Retry-After: 600`), or `quota_busy`
+  (`Retry-After: 5`) when the quota lock is not obtained within 3 seconds. The
+  per-address caps alone did not stop one person with many wallets.
+  `clerk_user_id` mode is unchanged.
 - **GovDAO sample sends are budgeted, in every mode** — the sample proposal
   posted to a new GovDAO webhook is sent only after the webhook is stored, and
   at most 3 in a row per user (then one per 10 minutes) and 20 in a row for all
@@ -22,8 +26,10 @@ Entries are ordered newest-first within each section.
   created and the sample is skipped. Create/delete loops can no longer make
   the server flood Discord or Slack. A failed proposal lookup no longer fails
   the create.
-- **No database error text in the per-address cap check** — a count failure is
-  logged and the client gets a fixed `Database error`.
+- **No database error text from the create routes' cap checks and inserts** —
+  `POST /webhooks/govdao`, `POST /webhooks/validator` and
+  `POST /alert-contacts` log a failed count or insert and answer a fixed
+  `Database error` (`500`), in both `user_identity` modes.
 
 - **Wallet-proof user routes behind `user_identity` (default unchanged)** —
   new `user_identity` key: `clerk_user_id` (default, today's behaviour) or

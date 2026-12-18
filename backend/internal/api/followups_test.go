@@ -114,36 +114,54 @@ func TestCreateWebhookHandler_SampleBudget(t *testing.T) {
 	assert.Equal(t, int64(samplePerUserBurst+2), n)
 }
 
-// fillRecentRows gives n distinct addresses maxWebhooksPerAddress webhooks
-// each, all created now.
-func fillRecentRows(t *testing.T, db *gorm.DB, addresses int) {
+// fillCreateEvents records n wallet create events at at, spread over
+// addresses that each stay below the per-address window share.
+func fillCreateEvents(t *testing.T, db *gorm.DB, n int, at time.Time) {
 	t.Helper()
-	for i := 0; i < addresses; i++ {
-		fillWebhooks(t, db, gnoAddress(t, byte(0x30+i)), maxWebhooksPerAddress)
+	for i := 0; i < n; i++ {
+		addr := gnoAddress(t, byte(0x30+i/(maxWalletCreatesPerAddressWindow-1)))
+		require.NoError(t, database.InsertWalletCreateEvent(db, addr, at))
 	}
 }
 
-// Wallet mode: once all addresses together created maxWalletCreatesPerWindow
-// rows in the window, every create route answers 429 global_quota_reached,
-// and the GovDAO route sends no sample. Rows older than the window no longer
-// count.
+// withChains sets internal.Config.Chains for the test and restores it.
+func withChains(t *testing.T, chains map[string]*internal.ChainConfig) {
+	t.Helper()
+	prev := internal.Config.Chains
+	t.Cleanup(func() { internal.Config.Chains = prev })
+	internal.Config.Chains = chains
+}
+
+func countEvents(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Model(&database.WalletCreateEvent{}).Count(&n).Error)
+	return n
+}
+
+var (
+	quotaWebhookBody = []byte(`{"url":"https://discord.com/api/webhooks/9/q","type":"discord","description":"d","chain_id":"test12"}`)
+	quotaContactBody = []byte(`{"moniker":"m","namecontact":"c"}`)
+)
+
+// Wallet mode: once all addresses together made maxWalletCreatesPerWindow
+// creates in the window, every create route answers 429
+// global_quota_reached, and the GovDAO route sends no sample. Events older
+// than the window no longer count and are pruned.
 func TestWalletMode_GlobalQuota(t *testing.T) {
 	realm, mux, db := walletModeMux(t)
-	internal.Config.Chains = map[string]*internal.ChainConfig{"test12": {Enabled: true}}
+	withChains(t, map[string]*internal.ChainConfig{"test12": {Enabled: true}})
 	sent := stubSamples(t, &fakeClock{t: time.Unix(1_700_000_000, 0)})
-	require.Zero(t, maxWalletCreatesPerWindow%maxWebhooksPerAddress)
-	fillRecentRows(t, db, maxWalletCreatesPerWindow/maxWebhooksPerAddress)
+	fillCreateEvents(t, db, maxWalletCreatesPerWindow, time.Now())
 
 	token := "Bearer " + walletToken(t, realm, gnoAddress(t, 0x99), nil)
-	webhook := []byte(`{"url":"https://discord.com/api/webhooks/9/q","type":"discord","description":"d","chain_id":"test12"}`)
-	contact := []byte(`{"moniker":"m","namecontact":"c"}`)
 	cases := []struct {
 		path string
 		body []byte
 	}{
-		{"/webhooks/govdao", webhook},
-		{"/webhooks/validator", webhook},
-		{"/alert-contacts", contact},
+		{"/webhooks/govdao", quotaWebhookBody},
+		{"/webhooks/validator", quotaWebhookBody},
+		{"/alert-contacts", quotaContactBody},
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
@@ -154,23 +172,91 @@ func TestWalletMode_GlobalQuota(t *testing.T) {
 		})
 	}
 	assert.Empty(t, *sent, "no sample for a refused create")
+	assert.Equal(t, int64(maxWalletCreatesPerWindow), countEvents(t, db), "a refused create records nothing")
 
-	for _, table := range []string{"webhook_gov_daos", "webhook_validators", "alert_contacts"} {
-		require.NoError(t, db.Exec("UPDATE "+table+" SET created_at = ?", time.Now().Add(-walletCreateWindow-time.Minute)).Error)
-	}
-	w := serve(mux, http.MethodPost, "/webhooks/govdao", token, webhook)
+	require.NoError(t, db.Exec("UPDATE wallet_create_events SET created_at = ?", time.Now().Add(-walletCreateWindow-time.Minute)).Error)
+	w := serve(mux, http.MethodPost, "/webhooks/govdao", token, quotaWebhookBody)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Equal(t, []string{"https://discord.com/api/webhooks/9/q"}, *sent)
+	assert.Equal(t, int64(1), countEvents(t, db), "old events pruned, the new create recorded")
 }
 
-// clerk_user_id mode has no global quota.
-func TestGlobalQuota_ClerkModeUnlimited(t *testing.T) {
+// One address gets at most maxWalletCreatesPerAddressWindow creates per
+// window, and deleting what it created does not give them back. Another
+// address is not affected.
+func TestWalletMode_AddressQuotaSurvivesDelete(t *testing.T) {
+	realm, mux, db := walletModeMux(t)
+	addr := gnoAddress(t, 0x55)
+	token := "Bearer " + walletToken(t, realm, addr, nil)
+
+	// The earlier creates of this window, then one more through the API;
+	// the per-address request rate limit forbids sending them all in a row.
+	for i := 0; i < maxWalletCreatesPerAddressWindow-1; i++ {
+		require.NoError(t, database.InsertWalletCreateEvent(db, addr, time.Now()))
+	}
+	w := serve(mux, http.MethodPost, "/alert-contacts", token, quotaContactBody)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.NoError(t, db.Where("user_id = ?", addr).Delete(&database.AlertContact{}).Error)
+	n, err := database.CountUserAlertContacts(db, addr)
+	require.NoError(t, err)
+	require.Zero(t, n)
+
+	w = serve(mux, http.MethodPost, "/alert-contacts", token, quotaContactBody)
+	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	assert.JSONEq(t, `{"error":"address_quota_reached"}`, w.Body.String())
+
+	w = serve(mux, http.MethodPost, "/alert-contacts", "Bearer "+walletToken(t, realm, gnoAddress(t, 0x56), nil), quotaContactBody)
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
+// A create that waits longer than quotaLockTimeout for the quota lock gets
+// 429 quota_busy and creates nothing.
+func TestWalletMode_QuotaLockTimeout(t *testing.T) {
+	realm, mux, db := walletModeMux(t)
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	t.Cleanup(func() { holder.Rollback() })
+	require.NoError(t, holder.Exec(`SELECT pg_advisory_xact_lock(?, ?)`, globalQuotaLockClass, globalQuotaLockKey).Error)
+
+	addr := gnoAddress(t, 0x57)
+	w := serve(mux, http.MethodPost, "/alert-contacts", "Bearer "+walletToken(t, realm, addr, nil), quotaContactBody)
+	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	assert.JSONEq(t, `{"error":"quota_busy"}`, w.Body.String())
+	assert.Equal(t, "5", w.Header().Get("Retry-After"))
+	n, err := database.CountUserAlertContacts(db, addr)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+}
+
+// clerk_user_id mode records no event and has no create quota.
+func TestCreateQuota_ClerkModeUnlimited(t *testing.T) {
 	db := testoutils.NewTestDB(t)
-	fillRecentRows(t, db, maxWalletCreatesPerWindow/maxWebhooksPerAddress)
+	fillCreateEvents(t, db, maxWalletCreatesPerWindow, time.Now())
 	require.False(t, walletIdentityMode.Load())
 	require.NoError(t, insertWithinCap(db, "user_2abc", webhookCap, func(tx *gorm.DB) error {
 		return database.InsertMonitoringWebhook("user_2abc", "https://discord.com/api/webhooks/x/y", "d", "discord", "test12", tx)
 	}))
+	assert.Equal(t, int64(maxWalletCreatesPerWindow), countEvents(t, db))
+}
+
+// clerk_user_id mode: a failed insert sends no sample, and the client gets
+// no driver error text.
+func TestCreateWebhookHandler_FailedInsertSendsNoSample(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	withTestChain(t)
+	internal.Config.DevMode = true
+	t.Cleanup(func() { internal.Config.DevMode = false })
+	sent := stubSamples(t, &fakeClock{t: time.Unix(1_700_000_000, 0)})
+	require.NoError(t, db.Exec("ALTER TABLE webhook_gov_daos ADD CONSTRAINT wh_reject CHECK (description <> 'reject-me')").Error)
+
+	body := `{"url":"https://discord.com/api/webhooks/1/f","type":"discord","description":"reject-me","chain_id":"test12"}`
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/govdao", bytes.NewBufferString(body))
+	req.Header.Set("X-Debug-UserID", "user_fail")
+	rec := httptest.NewRecorder()
+	CreateWebhookHandler(rec, req, db)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "Database error\n", rec.Body.String())
+	assert.Empty(t, *sent)
 }
 
 // A count error is logged, not sent to the client.

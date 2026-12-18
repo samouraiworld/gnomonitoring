@@ -296,18 +296,28 @@ func CountUserWebhooks(db *gorm.DB, userID string) (int64, error) {
 	return total, nil
 }
 
-// CountRowsCreatedSince returns how many GovDAO webhooks, validator webhooks
-// and alert contacts were created at or after since, all users together.
-func CountRowsCreatedSince(db *gorm.DB, since time.Time) (int64, error) {
-	var total int64
-	for _, model := range []any{&WebhookGovDAO{}, &WebhookValidator{}, &AlertContact{}} {
-		var n int64
-		if err := db.Model(model).Where("created_at >= ?", since).Count(&n).Error; err != nil {
-			return 0, err
-		}
-		total += n
-	}
-	return total, nil
+// PruneWalletCreateEvents deletes the wallet create events older than before.
+func PruneWalletCreateEvents(db *gorm.DB, before time.Time) error {
+	return db.Where("created_at < ?", before).Delete(&WalletCreateEvent{}).Error
+}
+
+// CountWalletCreateEvents returns how many wallet create events happened at or
+// after since: all addresses together, and userID alone.
+func CountWalletCreateEvents(db *gorm.DB, since time.Time, userID string) (total, user int64, err error) {
+	row := struct {
+		Total int64
+		User  int64
+	}{}
+	err = db.Model(&WalletCreateEvent{}).
+		Select("COUNT(*) AS total, COUNT(*) FILTER (WHERE user_id = ?) AS \"user\"", userID).
+		Where("created_at >= ?", since).
+		Scan(&row).Error
+	return row.Total, row.User, err
+}
+
+// InsertWalletCreateEvent records that userID created a row at at.
+func InsertWalletCreateEvent(db *gorm.DB, userID string, at time.Time) error {
+	return db.Create(&WalletCreateEvent{UserID: userID, CreatedAt: at}).Error
 }
 
 // CountUserAlertContacts returns how many alert contacts userID owns.

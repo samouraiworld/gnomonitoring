@@ -45,13 +45,18 @@ func newSampleLimiter(now func() time.Time) *sampleLimiter {
 }
 
 // allow takes one token from userID's bucket, then one from the global
-// bucket, and reports whether both had one.
+// bucket, and reports whether both had one. An empty global bucket is seen
+// first, so it does not cost the user a token.
 func (s *sampleLimiter) allow(userID string) bool {
 	s.startCleanup.Do(func() { s.perUser.startCleanup(rateLimitCleanupInterval) })
+	now := s.now()
+	if s.global.TokensAt(now) < 1 {
+		return false
+	}
 	if _, ok := s.perUser.allow(userID); !ok {
 		return false
 	}
-	return s.global.AllowN(s.now(), 1)
+	return s.global.AllowN(now, 1)
 }
 
 var (
@@ -65,13 +70,13 @@ var (
 // created GovDAO webhook, when the sample budget allows it. The webhook
 // exists already, so a skipped or failed sample is only logged.
 func sendGovdaoSampleBestEffort(db *gorm.DB, userID, chainID, typ, url string) {
-	if !govdaoSamples.allow(userID) {
-		log.Printf("[govdao] sample to a new %s webhook on %s skipped: sample budget exhausted", typ, chainID)
-		return
-	}
 	last, err := database.GetLastGovDaoInfoByChain(db, chainID)
 	if err != nil {
 		log.Printf("[govdao] sample for %s: %v", chainID, err)
+		return
+	}
+	if !govdaoSamples.allow(userID) {
+		log.Printf("[govdao] sample to a new %s webhook on %s skipped: sample budget exhausted", typ, chainID)
 		return
 	}
 	if err := sendGovdaoSample(chainID, last.Id, last.Title, last.Url, last.Tx, typ, url); err != nil {
