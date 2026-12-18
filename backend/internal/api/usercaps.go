@@ -7,6 +7,8 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -62,10 +64,16 @@ const (
 	// quotaLockTimeout bounds the wait for either advisory lock, so a queue
 	// of creates cannot hold pooled connections for long.
 	quotaLockTimeout = "3s"
-	// globalQuotaLockClass and globalQuotaLockKey name the advisory lock
-	// that serialises the quota count, the event insert and the row insert.
+	// globalQuotaLockClass names the advisory lock that serialises the quota
+	// count, the event insert and the row insert. Its second key is the hash
+	// of the current schema: advisory locks are database-wide, and two
+	// deployments (or test runs) in separate schemas must not share it.
 	globalQuotaLockClass int32 = 0x67_71_74_61 // "gqta"
-	globalQuotaLockKey   int32 = 0
+	// walletEventPruneInterval is how often wallet create events older than
+	// walletCreateWindow are deleted, also when no create happens.
+	walletEventPruneInterval = 10 * time.Minute
+	// quotaLogInterval spaces the log lines of global quota refusals.
+	quotaLogInterval = time.Minute
 	// pgLockNotAvailable is the SQLSTATE of a lock_timeout expiry.
 	pgLockNotAvailable = "55P03"
 )
@@ -133,7 +141,7 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		if n >= c.limit {
 			return errCapReached
 		}
-		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?, ?)`, globalQuotaLockClass, globalQuotaLockKey).Error; err != nil {
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, globalQuotaLockClass).Error; err != nil {
 			return fmt.Errorf("lock global quota: %w", err)
 		}
 		now := time.Now()
@@ -146,6 +154,7 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 			return err
 		}
 		if total >= maxWalletCreatesPerWindow {
+			logGlobalQuotaReached()
 			return errGlobalQuotaReached
 		}
 		if mine >= maxWalletCreatesPerAddressWindow {
@@ -161,6 +170,40 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		return errQuotaBusy
 	}
 	return err
+}
+
+// lastQuotaLog is the Unix time of the last global quota log line.
+var lastQuotaLog atomic.Int64
+
+// logGlobalQuotaReached logs a global quota refusal, at most once per
+// quotaLogInterval: a full quota for all wallet users is worth an operator's
+// look (many wallets at once), but must not flood the log.
+func logGlobalQuotaReached() {
+	now := time.Now().Unix()
+	last := lastQuotaLog.Load()
+	if now-last < int64(quotaLogInterval.Seconds()) || !lastQuotaLog.CompareAndSwap(last, now) {
+		return
+	}
+	log.Printf("[usercaps] warning: global wallet create quota reached (%d per %s); wallet users' creates are refused", maxWalletCreatesPerWindow, walletCreateWindow)
+}
+
+var startPrunerOnce sync.Once
+
+// startWalletCreateEventPruner deletes wallet create events older than
+// walletCreateWindow every walletEventPruneInterval, for the lifetime of the
+// process, so they do not outlive the window when creates stop.
+func startWalletCreateEventPruner(db *gorm.DB) {
+	startPrunerOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(walletEventPruneInterval)
+			defer ticker.Stop()
+			for range ticker.C {
+				if err := database.PruneWalletCreateEvents(db, time.Now().Add(-walletCreateWindow)); err != nil {
+					log.Printf("[usercaps] pruning wallet create events: %v", err)
+				}
+			}
+		}()
+	})
 }
 
 // writeInsertWithinCapError answers the refusals of insertWithinCap (409 at

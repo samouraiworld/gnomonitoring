@@ -75,8 +75,12 @@ func TestSampleLimiter_PerUserAndGlobal(t *testing.T) {
 		require.True(t, s.allow(fmt.Sprintf("u%d", i)), "global sample %d", i)
 	}
 	assert.False(t, s.allow("fresh-user"), "global bucket empty")
-	clock.advance(sampleGlobalEvery)
-	assert.True(t, s.allow("fresh-user-2"), "global bucket refilled one sample")
+	// The global refusal did not cost fresh-user a token: after refills it
+	// still gets its whole burst.
+	for i := 0; i < samplePerUserBurst; i++ {
+		clock.advance(sampleGlobalEvery)
+		assert.True(t, s.allow("fresh-user"), "fresh-user sample %d after refill", i)
+	}
 }
 
 // clerk_user_id mode: the sample goes out after the insert, at most
@@ -216,7 +220,7 @@ func TestWalletMode_QuotaLockTimeout(t *testing.T) {
 	holder := db.Begin()
 	require.NoError(t, holder.Error)
 	t.Cleanup(func() { holder.Rollback() })
-	require.NoError(t, holder.Exec(`SELECT pg_advisory_xact_lock(?, ?)`, globalQuotaLockClass, globalQuotaLockKey).Error)
+	require.NoError(t, holder.Exec(`SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, globalQuotaLockClass).Error)
 
 	addr := gnoAddress(t, 0x57)
 	w := serve(mux, http.MethodPost, "/alert-contacts", "Bearer "+walletToken(t, realm, addr, nil), quotaContactBody)

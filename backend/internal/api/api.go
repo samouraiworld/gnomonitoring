@@ -199,7 +199,8 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		Find(&exists).Error
 
 	if err != nil {
-		http.Error(w, "Database error: "+err.Error(), http.StatusInternalServerError)
+		log.Printf("[govdao] webhook duplicate check: %v", err)
+		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
 
@@ -366,7 +367,8 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 		Find(&exists).Error
 
 	if err != nil {
-		http.Error(w, "Database error: "+err.Error(), http.StatusInternalServerError)
+		log.Printf("[validator] webhook duplicate check: %v", err)
+		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
 	if exists {
@@ -693,7 +695,8 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		if err := db.Model(&database.WebhookValidator{}).
 			Where("id = ? AND user_id = ?", input.IDwebhook, userID).
 			Count(&count).Error; err != nil {
-			http.Error(w, fmt.Sprintf("Failed to verify webhook: %v", err), http.StatusInternalServerError)
+			log.Printf("[alert-contacts] webhook ownership check: %v", err)
+			http.Error(w, "Database error", http.StatusInternalServerError)
 			return
 		}
 		if count == 0 {
@@ -1651,6 +1654,9 @@ var userRoutePaths = []string{
 // registerUserRoutes registers the user routes on mux, behind auth.general
 // (no protection in dev_mode).
 func registerUserRoutes(mux *http.ServeMux, db *gorm.DB, auth *authSetup) {
+	if walletIdentityMode.Load() {
+		startWalletCreateEventPruner(db)
+	}
 	// Create handler wrapper function
 	webhookGovDAOHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {

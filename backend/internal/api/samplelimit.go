@@ -27,6 +27,8 @@ const (
 
 // sampleLimiter decides whether a GovDAO sample may be sent now.
 type sampleLimiter struct {
+	// mu makes allow atomic, so a global refusal never costs a user token.
+	mu           sync.Mutex
 	perUser      *ipRateLimiter
 	global       *rate.Limiter
 	now          func() time.Time
@@ -49,6 +51,8 @@ func newSampleLimiter(now func() time.Time) *sampleLimiter {
 // first, so it does not cost the user a token.
 func (s *sampleLimiter) allow(userID string) bool {
 	s.startCleanup.Do(func() { s.perUser.startCleanup(rateLimitCleanupInterval) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.now()
 	if s.global.TokensAt(now) < 1 {
 		return false
