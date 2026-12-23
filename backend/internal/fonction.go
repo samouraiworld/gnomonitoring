@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -745,7 +746,7 @@ func SendDiscordEmbed(embed DiscordEmbed, webhookURL string) error {
 
 	resp, err := alertHTTPClient.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		return fmt.Errorf("error sending Discord embed: %w", err)
+		return fmt.Errorf("error sending Discord embed: %w", scrubURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -776,7 +777,7 @@ func SendDiscordAlertEmbed(content string, allowed DiscordAllowedMentions, embed
 
 	resp, err := alertHTTPClient.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		return fmt.Errorf("error sending Discord alert embed: %w", err)
+		return fmt.Errorf("error sending Discord alert embed: %w", scrubURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -792,7 +793,7 @@ func SendDiscordAlert(msg string, webhookURL string) error {
 
 	resp, err := alertHTTPClient.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		return fmt.Errorf("error sending Discord alert: %w", err)
+		return fmt.Errorf("error sending Discord alert: %w", scrubURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -808,13 +809,12 @@ func SendSlackAlert(msg string, webhookURL string) error {
 
 	resp, err := alertHTTPClient.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		log.Printf("Erreur sending Slack alert : %v", err)
-		return nil
+		return fmt.Errorf("error sending Slack alert: %w", scrubURLError(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("Slack webhook HTTP %d", resp.StatusCode)
+		return fmt.Errorf("slack webhook HTTP status: %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -846,7 +846,7 @@ func SendSlackBlocks(blocks []SlackBlock, webhookURL string) error {
 
 	resp, err := alertHTTPClient.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		return fmt.Errorf("error sending Slack blocks: %w", err)
+		return fmt.Errorf("error sending Slack blocks: %w", scrubURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -907,13 +907,13 @@ func SendAllValidatorAlerts(chainID string, missed int, today, level, addr, moni
 		case "discord":
 			content, embed := RenderAlertDiscordEmbed(whData)
 			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(whData.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		case "slack":
 			blocks := RenderAlertSlackBlocks(whData)
 			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		default:
@@ -943,22 +943,25 @@ func SendUserReportAlert(userID, chainID, msg string, db *gorm.DB) error {
 		return fmt.Errorf("failed to fetch webhooks for user %s: %w", userID, err)
 	}
 
+	// One failing webhook must not cost the user's other webhooks the
+	// report: every send is tried and the failures are returned together.
+	var errs []error
 	for _, wh := range webhooks {
 		switch wh.Type {
 		case "discord":
 			if err := SendDiscordAlert(msg, wh.URL); err != nil {
-				return fmt.Errorf("failed to send Discord alert: %w", err)
+				errs = append(errs, fmt.Errorf("failed to send Discord alert to %s: %w", RedactWebhookURL(wh.URL), err))
 			}
 		case "slack":
 			if err := SendSlackAlert(msg, wh.URL); err != nil {
-				return fmt.Errorf("failed to send Slack alert: %w", err)
+				errs = append(errs, fmt.Errorf("failed to send Slack alert to %s: %w", RedactWebhookURL(wh.URL), err))
 			}
 		default:
 			log.Printf("⚠️ Unknown webhook type for user %s: %s", userID, wh.Type)
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 func SendResolveValidator(chainID, addr, moniker string, resumeHeight int64, db *gorm.DB) error {
 	type Webhook struct {
@@ -992,13 +995,13 @@ func SendResolveValidator(chainID, addr, moniker string, resumeHeight int64, db 
 		case "discord":
 			content, embed := RenderAlertDiscordEmbed(data)
 			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(data.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		case "slack":
 			blocks := RenderAlertSlackBlocks(data)
 			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		}
@@ -1035,13 +1038,13 @@ func SendLatencyValidator(chainID, addr string, data AlertData, db *gorm.DB) err
 		case "discord":
 			content, embed := RenderAlertDiscordEmbed(data)
 			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(data.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		case "slack":
 			blocks := RenderAlertSlackBlocks(data)
 			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		}
@@ -1101,13 +1104,13 @@ func sendChainAlert(chainID string, data AlertData, withMentions bool, db *gorm.
 		case "discord":
 			content, embed := RenderAlertDiscordEmbed(whData)
 			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(whData.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		case "slack":
 			blocks := RenderAlertSlackBlocks(whData)
 			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, err)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
 		}
@@ -1147,6 +1150,8 @@ func MultiSendReportGovdao(chainID string, id int, title, urlgnoweb, urltx strin
 
 }
 
+// SendReportGovdao posts proposal id of chainID to one GovDAO webhook and
+// returns the send error, if any, with the webhook URL redacted.
 func SendReportGovdao(chainID string, id int, title, urlgnoweb, urltx, typew string, urlwebhook string) error {
 
 	switch typew {
@@ -1162,8 +1167,7 @@ func SendReportGovdao(chainID string, id int, title, urlgnoweb, urltx, typew str
 		log.Println(msg)
 		sendErr := SendDiscordAlert(msg, urlwebhook)
 		if sendErr != nil {
-			log.Printf("❌ Failed to send alert to %s (%s): %v", urlwebhook, typew, sendErr)
-
+			return fmt.Errorf("send to %s (%s): %w", RedactWebhookURL(urlwebhook), typew, sendErr)
 		}
 
 	case "slack":
@@ -1177,8 +1181,7 @@ func SendReportGovdao(chainID string, id int, title, urlgnoweb, urltx, typew str
 
 		sendErr := SendSlackAlert(msg, urlwebhook)
 		if sendErr != nil {
-			log.Printf("❌ Failed to send alert to %s (%s): %v", urlwebhook, typew, sendErr)
-
+			return fmt.Errorf("send to %s (%s): %w", RedactWebhookURL(urlwebhook), typew, sendErr)
 		}
 
 	}
@@ -1209,14 +1212,14 @@ func SendInfoGovdao(chainID string, msg string, db *gorm.DB) error {
 		case "discord":
 			sendErr := SendDiscordAlert(msg, wh.URL)
 			if sendErr != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, sendErr)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, sendErr)
 				continue
 			}
 
 		case "slack":
 			sendErr := SendSlackAlert(msg, wh.URL)
 			if sendErr != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", wh.URL, wh.Type, sendErr)
+				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, sendErr)
 				continue
 			}
 

@@ -26,9 +26,15 @@ def utc_reference():
 
 def configure_thresholds(app):
     # Persisted configuration read by the unchanged binary at startup.
+    # The missed-block thresholds sit above the 100 missed blocks that
+    # seed_report_contract writes: otherwise the real alert worker (every
+    # 30 s) can alert on them between the seed and the report request, and
+    # its new alert_logs row breaks the seeded alert recency and incident
+    # counts.
     app.sql("""INSERT INTO public.admin_configs(key,value) VALUES
       ('new_validator_scan_minutes','60'), ('stagnation_first_alert_seconds','3600'),
-      ('latency_alert_enabled','false'), ('bft_alert_enabled','false')
+      ('latency_alert_enabled','false'), ('bft_alert_enabled','false'),
+      ('warning_threshold','1000'), ('critical_threshold','2000')
       ON CONFLICT(key) DO UPDATE SET value=excluded.value""")
 
 

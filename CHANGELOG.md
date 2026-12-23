@@ -9,6 +9,22 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Webhook tokens kept out of the logs** — a failed Discord or Slack send
+  logs the webhook URL redacted (`.../webhooks/<id>/<redacted>`,
+  `.../services/<team>/<bot>/<redacted>`, other URLs as their host only),
+  also inside transport errors, which quote the URL. The create routes log a
+  database error by its SQLSTATE, constraint and table only, never its text,
+  whose detail can quote a webhook URL. Both `user_identity` modes.
+- **Wallet create quota uses PostgreSQL's clock** — `wallet_create_events`
+  times and the one-hour window come from `now()`, so several backend
+  instances share one window. Old events are pruned every 10 minutes in
+  batches of 1,000 with `FOR UPDATE SKIP LOCKED` (instances pruning at once
+  skip each other's rows), no longer inside the create transaction, which
+  shortens the time the global quota lock is held.
+- **GovDAO sample budget checked before the proposal lookup** — a create past
+  the sample budget costs no database query; a failed lookup still takes no
+  token.
+
 - **Create quota on wallet-mode user routes** — with
   `user_identity: gno_address`, every webhook or alert contact created is
   recorded in the new append-only table `wallet_create_events` (created at
@@ -582,6 +598,17 @@ Entries are ordered newest-first within each section.
   realm prerequisite that must be satisfied before the production cutover.
 
 ### Fixed
+
+- **Send failures are reported** — `SendSlackAlert` and `SendReportGovdao`
+  (GovDAO proposals and samples) logged a failed send and returned no error,
+  so their callers' failure logs never fired; they now return it. A failing
+  webhook no longer stops a user's report chunk from reaching that user's
+  other validator webhooks: every webhook is tried and the failures are
+  returned together.
+- **Flaky rehearsal `last_alert_recency`** — the synthetic application
+  rehearsal sets the missed-block thresholds above its seeded 100 missed
+  blocks, so the real alert worker no longer alerts on them between the seed
+  and the report request (about 3% of runs failed).
 
 - **`POST /users` no longer answers 500 when the user's hour report exists** —
   creating a validator webhook before `POST /users` creates the user's

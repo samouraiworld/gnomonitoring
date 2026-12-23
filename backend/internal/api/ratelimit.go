@@ -143,6 +143,20 @@ func (l *ipRateLimiter) allow(key string) (time.Duration, bool) {
 	return time.Duration(missing / float64(l.limit) * float64(time.Second)), false
 }
 
+// hasToken reports whether key has a token now, without taking it and
+// without adding key to the visitors: an unknown key has a full bucket,
+// unless the visitor table is full and key would share the overflow bucket.
+func (l *ipRateLimiter) hasToken(key string) bool {
+	now := l.now()
+	l.mu.Lock()
+	v, ok := l.visitors[key]
+	if !ok && len(l.visitors) >= l.maxVisitors {
+		v, ok = l.overflow, true
+	}
+	l.mu.Unlock()
+	return !ok || v.limiter.TokensAt(now) >= 1
+}
+
 // requestKey returns keyFn(r) when keyFn is set, else the client-IP key.
 func (l *ipRateLimiter) requestKey(r *http.Request) string {
 	if l.keyFn != nil {

@@ -199,7 +199,7 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		Find(&exists).Error
 
 	if err != nil {
-		log.Printf("[govdao] webhook duplicate check: %v", err)
+		log.Printf("[govdao] webhook duplicate check: %s", dbErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
@@ -367,7 +367,7 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 		Find(&exists).Error
 
 	if err != nil {
-		log.Printf("[validator] webhook duplicate check: %v", err)
+		log.Printf("[validator] webhook duplicate check: %s", dbErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
@@ -695,7 +695,7 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		if err := db.Model(&database.WebhookValidator{}).
 			Where("id = ? AND user_id = ?", input.IDwebhook, userID).
 			Count(&count).Error; err != nil {
-			log.Printf("[alert-contacts] webhook ownership check: %v", err)
+			log.Printf("[alert-contacts] webhook ownership check: %s", dbErrorSummary(err))
 			http.Error(w, "Database error", http.StatusInternalServerError)
 			return
 		}
