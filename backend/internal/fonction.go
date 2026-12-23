@@ -500,8 +500,15 @@ func guardedDialContext(ctx context.Context, network, addr string) (net.Conn, er
 // connection (see guardedDialContext) so a webhook host that later resolves
 // to a private/loopback address (DNS rebinding) is refused at send time, not
 // just at registration time.
+//
+// It follows no redirect: a webhook answers itself, and a redirect would
+// take the request (and the slot it holds) to a host the registration-time
+// allowlist never checked. A 3xx is a failed, transient send.
 var alertHTTPClient = &http.Client{
 	Timeout: 10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 	Transport: &http.Transport{
 		DialContext: guardedDialContext,
 	},
@@ -754,7 +761,7 @@ func SendDiscordEmbed(embed DiscordEmbed, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &webhookStatusError{service: "discord", status: resp.StatusCode}
+		return newWebhookStatusError("discord", resp)
 	}
 	return nil
 }
@@ -785,7 +792,7 @@ func SendDiscordAlertEmbed(content string, allowed DiscordAllowedMentions, embed
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &webhookStatusError{service: "discord", status: resp.StatusCode}
+		return newWebhookStatusError("discord", resp)
 	}
 	return nil
 }
@@ -801,7 +808,7 @@ func SendDiscordAlert(msg string, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &webhookStatusError{service: "discord", status: resp.StatusCode}
+		return newWebhookStatusError("discord", resp)
 	}
 	return nil
 }
@@ -817,7 +824,7 @@ func SendSlackAlert(msg string, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return &webhookStatusError{service: "slack", status: resp.StatusCode}
+		return newWebhookStatusError("slack", resp)
 	}
 	return nil
 }
@@ -854,7 +861,7 @@ func SendSlackBlocks(blocks []SlackBlock, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return &webhookStatusError{service: "slack", status: resp.StatusCode}
+		return newWebhookStatusError("slack", resp)
 	}
 	return nil
 }

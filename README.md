@@ -250,11 +250,15 @@ When an alert is sent, it includes the chain identifier:
 Each alert, notice or report is sent to its webhooks in parallel, at most 16
 sends at once for the whole process; a webhook still waiting 60 seconds after
 its fan-out started is skipped (logged, counted in
-`gnoland_webhook_sends_unsent_total`), not retried. A webhook that answers
-401, 403, 404 (Discord's "Unknown Webhook"), 410, whose host does not exist,
-or whose address is refused, 3 times in a row is disabled: alerts skip it
-(`gnoland_webhooks_auto_disabled_total`). Other failures (5xx, 429, timeouts)
-never disable a webhook. `GET /webhooks/validator` and `GET /webhooks/govdao`
+`gnoland_webhook_sends_unsent_total`), not retried. A webhook whose answer
+proves it is gone 3 times in a row is disabled and alerts skip it
+(`gnoland_webhooks_auto_disabled_total`): Discord 404 with error code 10015
+("Unknown Webhook") or 401 with code 50027 ("Invalid Webhook Token"); Slack
+403, 404 or 410 with `no_service`, `no_team`, `team_disabled`,
+`invalid_token`, `channel_not_found` or `channel_is_archived`. Any other
+failure (a 401/403/404 without that proof, such as a block of the server's
+IP, 5xx, 429, timeouts, DNS failures, redirects, which are not followed)
+never disables a webhook: it hits every webhook at once. `GET /webhooks/validator` and `GET /webhooks/govdao`
 show each webhook's `consecutive_failures`, `last_failure_at`, `last_status`
 (HTTP status of the last failed send, `null` when it got no answer) and
 `disabled_at` (`null` while enabled); any `PUT` of the webhook re-enables it.

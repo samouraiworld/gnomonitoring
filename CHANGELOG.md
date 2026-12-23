@@ -17,14 +17,20 @@ Entries are ordered newest-first within each section.
   `gnoland_webhook_sends_unsent_total`, and not retried. A slow or dead webhook
   no longer holds an alert loop for its full HTTP timeout per event. Callers
   still wait for the fan-out, so alert order is unchanged. Both
-  `user_identity` modes.
+  `user_identity` modes. The webhook client no longer follows redirects (a
+  3xx is a failed send), and a panic in one send fails that webhook only.
 - **Failing webhooks disabled** — new columns `consecutive_failures`,
   `last_failure_at`, `last_status` and `disabled_at` on `webhook_validators`
   and `webhook_gov_daos` (added at startup; existing rows start enabled). A
-  webhook that fails permanently 3 times in a row (HTTP 401, 403, 404, 410,
-  unknown host, address refused by the dial guard) is disabled and skipped by
-  every fan-out (`gnoland_webhooks_auto_disabled_total`); a success resets the
-  count, transient failures (5xx, 429, timeouts) never count. The webhook list
+  webhook whose answer proves it is gone 3 times in a row (Discord error code
+  10015 "Unknown Webhook" or 50027 "Invalid Webhook Token"; Slack
+  `no_service`, `no_team`, `team_disabled`, `invalid_token`,
+  `channel_not_found`, `channel_is_archived`) is disabled and skipped by every
+  fan-out (`gnoland_webhooks_auto_disabled_total`); a success resets the
+  count. Failures without that proof (a bare 401/403/404 such as a block of
+  the server's IP, 5xx, 429, timeouts, DNS failures, dial guard refusals)
+  never count, so an outage cannot disable every webhook. A result for a URL
+  the owner has since changed is ignored. The webhook list
   routes (user and admin) return the four fields; any `PUT` of the webhook
   re-enables it. Both `user_identity` modes: a behaviour change for
   `clerk_user_id` users too.

@@ -78,6 +78,8 @@ const (
 	// quotaLockTimeout bounds the wait for either advisory lock, so a queue
 	// of creates cannot hold pooled connections for long.
 	quotaLockTimeout = "3s"
+	// quotaStatementTimeout bounds each statement of the quota transaction.
+	quotaStatementTimeout = "5s"
 	// globalQuotaLockClass names the advisory lock that serialises the quota
 	// count, the event insert and the row insert. Its second key is the hash
 	// of the current schema: advisory locks are database-wide, and two
@@ -145,9 +147,15 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 	if !walletIdentityMode.Load() {
 		return insert(db)
 	}
+	walletWebhooks := int64(-1) // counted under the lock, when the cap has a ceiling
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SET LOCAL lock_timeout = '` + quotaLockTimeout + `'`).Error; err != nil {
 			return fmt.Errorf("set lock timeout: %w", err)
+		}
+		// lock_timeout bounds the waits only: this bounds each statement
+		// (the counts scan whole tables) while the global lock is held.
+		if err := tx.Exec(`SET LOCAL statement_timeout = '` + quotaStatementTimeout + `'`).Error; err != nil {
+			return fmt.Errorf("set statement timeout: %w", err)
 		}
 		// Two-key form: its own lock space, apart from the single-key
 		// advisory locks used elsewhere (realm usage).
@@ -171,7 +179,7 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 			if err != nil {
 				return err
 			}
-			internal.WalletWebhooks.Set(float64(all))
+			walletWebhooks = all
 			if all >= c.ceiling {
 				logGlobalCapReached(c)
 				return errGlobalCapReached
@@ -197,6 +205,12 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		}
 		return insert(tx)
 	})
+	switch {
+	case err == nil && walletWebhooks >= 0:
+		internal.WalletWebhooks.Set(float64(walletWebhooks + 1))
+	case errors.Is(err, errGlobalCapReached):
+		internal.WalletWebhooks.Set(float64(walletWebhooks))
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == pgLockNotAvailable {
 		return errQuotaBusy

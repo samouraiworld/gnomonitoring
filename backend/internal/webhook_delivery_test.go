@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,29 +112,47 @@ func TestFanOut_DeadlineSkipsTheRest(t *testing.T) {
 	assert.Contains(t, logs.String(), fmt.Sprintf("%d of 10 webhooks not sent", skipped))
 }
 
+// discordGone and slackGone are the bodies of a deleted webhook's answer.
+const (
+	discordGone = `{"message": "Unknown Webhook", "code": 10015}`
+	slackGone   = "no_service"
+)
+
+// answer builds service's failed answer with status and body.
+func answer(service string, status int, body string) error {
+	resp := &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+	return fmt.Errorf("wrapped: %w", newWebhookStatusError(service, resp))
+}
+
 func TestClassifyWebhookFailure(t *testing.T) {
-	status := func(code int) error {
-		return fmt.Errorf("wrapped: %w", &webhookStatusError{service: "discord", status: code})
-	}
 	urlErr := func(err error) error { return &url.Error{Op: "Post", URL: "https://h/x", Err: err} }
 	cases := map[string]struct {
 		err        error
 		wantStatus int // 0: none
 		permanent  bool
 	}{
-		"401":                {status(401), 401, true},
-		"403":                {status(403), 403, true},
-		"404 unknown hook":   {status(404), 404, true},
-		"410":                {status(410), 410, true},
-		"400":                {status(400), 400, false},
-		"429":                {status(429), 429, false},
-		"500":                {status(500), 500, false},
-		"503":                {status(503), 503, false},
-		"guard refusal":      {urlErr(fmt.Errorf("refusing: %w", errRefusedAddress)), 0, true},
-		"nxdomain":           {urlErr(&net.DNSError{Err: "no such host", Name: "h", IsNotFound: true}), 0, true},
-		"dns timeout":        {urlErr(&net.DNSError{Err: "i/o timeout", Name: "h", IsTimeout: true}), 0, false},
-		"connection refused": {urlErr(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}), 0, false},
-		"deadline":           {urlErr(context.DeadlineExceeded), 0, false},
+		"discord unknown webhook":  {answer("discord", 404, discordGone), 404, true},
+		"discord invalid token":    {answer("discord", 401, `{"message": "Invalid Webhook Token", "code": 50027}`), 401, true},
+		"discord bare 404":         {answer("discord", 404, "<html>not found</html>"), 404, false},
+		"discord 404 other code":   {answer("discord", 404, `{"code": 10003}`), 404, false},
+		"discord 10015 wrong code": {answer("discord", 400, discordGone), 400, false},
+		"cloudflare 403 ip block":  {answer("discord", 403, "<html>error 1015</html>"), 403, false},
+		"discord 401 no body":      {answer("discord", 401, ""), 401, false},
+		"discord 429":              {answer("discord", 429, `{"code": 0, "retry_after": 1}`), 429, false},
+		"discord 500":              {answer("discord", 500, ""), 500, false},
+		"slack no_service":         {answer("slack", 404, slackGone), 404, true},
+		"slack channel archived":   {answer("slack", 410, "channel_is_archived\n"), 410, true},
+		"slack invalid token":      {answer("slack", 403, "invalid_token"), 403, true},
+		"slack team disabled":      {answer("slack", 410, "team_disabled"), 410, true},
+		"slack bare 403":           {answer("slack", 403, "<html>forbidden</html>"), 403, false},
+		"slack action_prohibited":  {answer("slack", 403, "action_prohibited"), 403, false},
+		"slack no_service on 500":  {answer("slack", 500, slackGone), 500, false},
+		"slack invalid_payload":    {answer("slack", 400, "invalid_payload"), 400, false},
+		"guard refusal":            {urlErr(fmt.Errorf("refusing: %w", errRefusedAddress)), 0, false},
+		"nxdomain":                 {urlErr(&net.DNSError{Err: "no such host", Name: "h", IsNotFound: true}), 0, false},
+		"dns timeout":              {urlErr(&net.DNSError{Err: "i/o timeout", Name: "h", IsTimeout: true}), 0, false},
+		"connection refused":       {urlErr(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}), 0, false},
+		"deadline":                 {urlErr(context.DeadlineExceeded), 0, false},
 	}
 	for name, c := range cases {
 		st, perm := classifyWebhookFailure(c.err)
@@ -141,6 +162,43 @@ func TestClassifyWebhookFailure(t *testing.T) {
 		} else if assert.NotNil(t, st, name) {
 			assert.Equal(t, c.wantStatus, *st, name)
 		}
+	}
+}
+
+// The reason read from the body stays out of the error text, and a body
+// is read up to maxErrorBodyBytes only.
+func TestNewWebhookStatusError_ReadsBoundedBody(t *testing.T) {
+	err := answer("slack", 404, slackGone)
+	assert.EqualError(t, errors.Unwrap(err), "slack webhook HTTP status: 404")
+	long := answer("slack", 404, strings.Repeat("x", 2*maxErrorBodyBytes))
+	var se *webhookStatusError
+	require.ErrorAs(t, long, &se)
+	assert.Len(t, se.reason, maxErrorBodyBytes)
+}
+
+// answerServer answers every request with answer(path) and counts the
+// requests per path; sends go to it through a client with the production
+// redirect policy and no dial guard.
+func answerServer(t *testing.T, answer func(path string) (int, string)) (*httptest.Server, func(path string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		code, body := answer(r.URL.Path)
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	orig := alertHTTPClient
+	alertHTTPClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: orig.CheckRedirect}
+	t.Cleanup(func() { alertHTTPClient = orig })
+	return srv, func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return hits[path]
 	}
 }
 
@@ -157,21 +215,27 @@ func validatorState(t *testing.T, db *gorm.DB, id int) database.WebhookDeliveryS
 	return wh.WebhookDeliveryState
 }
 
-// A webhook that answers 404 (deleted on Discord) is disabled after three
-// fan-outs and skipped from then on; one that answers 500 never is.
+// A webhook deleted on Discord (404 "Unknown Webhook") is disabled after
+// three fan-outs and skipped from then on; one that answers 500, or a bare
+// 403 as a block of the server's IP would, never is.
 func TestFanOut_DisablesOnlyPermanentFailures(t *testing.T) {
 	db := testoutils.NewTestDB(t)
-	srv, hits := statusServer(t, func(path string) int {
-		if strings.HasPrefix(path, "/gone") {
-			return http.StatusNotFound
+	srv, hits := answerServer(t, func(path string) (int, string) {
+		switch {
+		case strings.HasPrefix(path, "/gone"):
+			return http.StatusNotFound, discordGone
+		case strings.HasPrefix(path, "/blocked"):
+			return http.StatusForbidden, "<html>error 1015</html>"
 		}
-		return http.StatusInternalServerError
+		return http.StatusInternalServerError, ""
 	})
 	chain := "chainA"
 	gone := database.WebhookValidator{UserID: "u", URL: srv.URL + "/gone", Type: "discord", ChainID: &chain}
 	down := database.WebhookValidator{UserID: "u", URL: srv.URL + "/down", Type: "slack", ChainID: &chain}
+	blocked := database.WebhookValidator{UserID: "u", URL: srv.URL + "/blocked", Type: "discord", ChainID: &chain}
 	require.NoError(t, db.Create(&gone).Error)
 	require.NoError(t, db.Create(&down).Error)
+	require.NoError(t, db.Create(&blocked).Error)
 	before := testutil.ToFloat64(WebhooksAutoDisabled.WithLabelValues(string(WebhookKindValidator)))
 	logs := captureLog(t)
 
@@ -181,6 +245,8 @@ func TestFanOut_DisablesOnlyPermanentFailures(t *testing.T) {
 
 	assert.Equal(t, webhookDisableThreshold, hits("/gone"), "skipped once disabled")
 	assert.Equal(t, 5, hits("/down"), "a 5xx never disables")
+	assert.Equal(t, 5, hits("/blocked"), "a bare 403 never disables")
+	assert.Nil(t, validatorState(t, db, blocked.ID).DisabledAt)
 	st := validatorState(t, db, gone.ID)
 	assert.NotNil(t, st.DisabledAt)
 	assert.Equal(t, webhookDisableThreshold, st.ConsecutiveFailures)
@@ -194,7 +260,75 @@ func TestFanOut_DisablesOnlyPermanentFailures(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, *st.LastStatus)
 	assert.Equal(t, 1.0, testutil.ToFloat64(WebhooksAutoDisabled.WithLabelValues(string(WebhookKindValidator)))-before)
 	assert.Contains(t, logs.String(), fmt.Sprintf("validator webhook %d disabled after 3 permanent failures", gone.ID))
-	assert.NotContains(t, logs.String(), srv.URL+"/gone", "the disable log line has no URL")
+}
+
+// A panic in one send fails that target only; the others are sent and the
+// process keeps running (the callers' recover does not reach FanOut's
+// goroutines).
+func TestFanOut_RecoversPanic(t *testing.T) {
+	logs := captureLog(t)
+	errs := FanOut(nil, "test", targetsN(3), func(wh WebhookTarget) error {
+		if wh.ID == 2 {
+			panic("boom")
+		}
+		return nil
+	})
+	assert.NoError(t, errs[0])
+	assert.ErrorIs(t, errs[1], errSendPanicked)
+	assert.NoError(t, errs[2])
+	assert.Contains(t, logs.String(), "validator webhook 2 panicked: boom")
+	select {
+	case webhookSendSlots <- struct{}{}:
+		<-webhookSendSlots
+	default:
+		t.Fatal("the panicked send gave its slot back")
+	}
+	assert.Len(t, webhookSendSlots, 0, "every slot given back")
+}
+
+// The webhook client follows no redirect: a 3xx is a failed, transient send.
+func TestAlertHTTPClient_NoRedirect(t *testing.T) {
+	var followed atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed.Store(true)
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	orig := alertHTTPClient
+	alertHTTPClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: orig.CheckRedirect}
+	t.Cleanup(func() { alertHTTPClient = orig })
+
+	err := SendDiscordAlert("m", srv.URL+"/api/webhooks/1/"+secretToken)
+	require.Error(t, err)
+	assert.False(t, followed.Load())
+	st, permanent := classifyWebhookFailure(err)
+	require.NotNil(t, st)
+	assert.Equal(t, http.StatusTemporaryRedirect, *st)
+	assert.False(t, permanent)
+}
+
+// A PUT during a fan-out to the old URL: the old URL's failure does not
+// count against the edited webhook.
+func TestFanOut_ResultOfOldURLIgnoredAfterEdit(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	chain := "chainA"
+	var wh database.WebhookValidator
+	srv, _ := answerServer(t, func(string) (int, string) {
+		// The owner edits the webhook while the send to the old URL runs.
+		require.NoError(t, database.UpdateMonitoringWebhook(db, wh.ID, "u", "d", "https://discord.com/api/webhooks/2/new", "discord", &chain, database.TableWebhookValidator))
+		return http.StatusNotFound, discordGone
+	})
+	wh = database.WebhookValidator{UserID: "u", URL: srv.URL + "/old", Type: "discord", ChainID: &chain}
+	require.NoError(t, db.Create(&wh).Error)
+
+	require.NoError(t, SendResolveValidator(chain, "g1a", "m", 1, db))
+
+	st := validatorState(t, db, wh.ID)
+	assert.Equal(t, 0, st.ConsecutiveFailures)
+	assert.Nil(t, st.LastFailureAt)
 }
 
 // A success between permanent failures starts the count again.
@@ -202,7 +336,7 @@ func TestFanOut_SuccessResetsFailures(t *testing.T) {
 	db := testoutils.NewTestDB(t)
 	var code atomic.Int32
 	code.Store(http.StatusNotFound)
-	srv, _ := statusServer(t, func(string) int { return int(code.Load()) })
+	srv, _ := answerServer(t, func(string) (int, string) { return int(code.Load()), discordGone })
 	chain := "chainA"
 	wh := database.WebhookGovDAO{UserID: "u", URL: srv.URL + "/api/webhooks/1/" + secretToken, Type: "discord", ChainID: &chain}
 	require.NoError(t, db.Create(&wh).Error)

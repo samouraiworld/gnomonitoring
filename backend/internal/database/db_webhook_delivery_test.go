@@ -30,7 +30,7 @@ func TestRecordWebhookDelivery(t *testing.T) {
 	permanent := database.DeliveryResult{Status: intPtr(http.StatusNotFound), Permanent: true}
 	record := func(res database.DeliveryResult) bool {
 		t.Helper()
-		disabled, err := database.RecordWebhookDelivery(db, database.TableWebhookValidator, wh.ID, res, 3)
+		disabled, err := database.RecordWebhookDelivery(db, database.TableWebhookValidator, wh.ID, wh.URL, res, 3)
 		require.NoError(t, err)
 		return disabled
 	}
@@ -58,8 +58,29 @@ func TestRecordWebhookDelivery(t *testing.T) {
 	assert.NotNil(t, st.DisabledAt)
 	assert.Equal(t, 3, st.ConsecutiveFailures)
 
-	_, err := database.RecordWebhookDelivery(db, "users", wh.ID, permanent, 3)
+	_, err := database.RecordWebhookDelivery(db, "users", wh.ID, wh.URL, permanent, 3)
 	assert.Error(t, err, "only the two webhook tables")
+}
+
+// A result for the URL a row had before a PUT changes nothing: the old
+// URL's failures never count against the new one.
+func TestRecordWebhookDelivery_IgnoresOldURL(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	oldURL := "https://discord.com/api/webhooks/1/old"
+	wh := database.WebhookValidator{UserID: "u", URL: oldURL, Type: "discord"}
+	require.NoError(t, db.Create(&wh).Error)
+	require.NoError(t, database.UpdateMonitoringWebhook(db, wh.ID, "u", "d", "https://discord.com/api/webhooks/1/new", "discord", nil, database.TableWebhookValidator))
+
+	permanent := database.DeliveryResult{Status: intPtr(http.StatusNotFound), Permanent: true}
+	for i := 0; i < 3; i++ {
+		disabled, err := database.RecordWebhookDelivery(db, database.TableWebhookValidator, wh.ID, oldURL, permanent, 3)
+		require.NoError(t, err)
+		assert.False(t, disabled)
+	}
+	st := deliveryState(t, db, wh.ID)
+	assert.Nil(t, st.DisabledAt)
+	assert.Equal(t, 0, st.ConsecutiveFailures)
+	assert.Nil(t, st.LastFailureAt)
 }
 
 // Editing a webhook (PUT) re-enables it and resets its count, for both kinds.

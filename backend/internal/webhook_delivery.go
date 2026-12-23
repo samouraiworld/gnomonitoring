@@ -2,11 +2,14 @@ package internal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
-	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,23 +98,82 @@ var errFanOutDeadline = errors.New("webhook not sent: fan-out deadline reached")
 func IsFanOutDeadline(err error) bool { return errors.Is(err, errFanOutDeadline) }
 
 // webhookStatusError is a webhook answer outside the success range. Its
-// text is the one the senders returned before it existed.
+// text is the one the senders returned before it existed; reason, read from
+// the answer's body, is never in it.
 type webhookStatusError struct {
 	service string // "discord" or "slack"
 	status  int
+	// reason names why the webhook refused, when the body says so: Discord's
+	// JSON error code ("10015") or Slack's plain-text error ("no_service").
+	reason string
 }
 
 func (e *webhookStatusError) Error() string {
 	return fmt.Sprintf("%s webhook HTTP status: %d", e.service, e.status)
 }
 
-// WebhookTarget is one webhook row a fan-out sends to.
+// maxErrorBodyBytes is how much of a failed answer's body is read for its
+// reason.
+const maxErrorBodyBytes = 512
+
+// newWebhookStatusError reads the reason of service's failed answer resp
+// from at most maxErrorBodyBytes of its body.
+func newWebhookStatusError(service string, resp *http.Response) *webhookStatusError {
+	e := &webhookStatusError{service: service, status: resp.StatusCode}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	switch service {
+	case "discord":
+		var v struct {
+			Code int `json:"code"`
+		}
+		if json.Unmarshal(body, &v) == nil && v.Code != 0 {
+			e.reason = strconv.Itoa(v.Code)
+		}
+	case "slack":
+		e.reason = strings.TrimSpace(string(body))
+	}
+	return e
+}
+
+// Answers that prove the webhook itself is gone or refused, and will not
+// heal: Discord's error codes 10015 "Unknown Webhook" (404) and 50027
+// "Invalid Webhook Token" (401); Slack's incoming webhook errors for a
+// deleted hook, channel or workspace, or a revoked token (403, 404, 410).
+// Everything else, a bare 401/403/404 among it (a Cloudflare block of the
+// server's IP answers 403 to every webhook), is transient.
+var (
+	discordGoneCodes = map[int]string{http.StatusNotFound: "10015", http.StatusUnauthorized: "50027"}
+	slackGoneReasons = map[string]bool{
+		"no_service": true, "no_team": true, "team_disabled": true, "invalid_token": true,
+		"channel_not_found": true, "channel_is_archived": true,
+	}
+)
+
+// permanent reports whether e proves the webhook is gone or refused.
+func (e *webhookStatusError) permanent() bool {
+	switch e.service {
+	case "discord":
+		code, ok := discordGoneCodes[e.status]
+		return ok && e.reason == code
+	case "slack":
+		switch e.status {
+		case http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+			return slackGoneReasons[e.reason]
+		}
+	}
+	return false
+}
+
+// WebhookTarget is one webhook row a fan-out sends to. ConsecutiveFailures
+// is the row's count when it was loaded: a success writes only when it is
+// not zero.
 type WebhookTarget struct {
-	ID     int
-	Kind   WebhookKind
-	UserID string
-	URL    string
-	Type   string
+	ID                  int
+	Kind                WebhookKind
+	UserID              string
+	URL                 string
+	Type                string
+	ConsecutiveFailures int
 }
 
 // FanOut calls send for every target, in parallel but never more than
@@ -121,16 +183,20 @@ type WebhookTarget struct {
 // WebhookSendsUnsent and logged once, and are not retried. FanOut waits for
 // every started send, so its callers keep their synchronous contract. When db
 // is not nil, each result is recorded on the webhook row
-// (recordWebhookDelivery), which may disable it. what names the fan-out in
-// the log line.
+// (recordWebhookDelivery), which may disable it; a send keeps its slot until
+// its result is recorded, so a slow database slows the fan-out instead of
+// piling up goroutines. A panic in send is recovered and returned as that
+// target's error: callers' own recover does not reach these goroutines.
+// what names the fan-out in the log line.
 func FanOut(db *gorm.DB, what string, targets []WebhookTarget, send func(WebhookTarget) error) []error {
 	errs := make([]error, len(targets))
 	ctx, cancel := context.WithTimeout(context.Background(), fanOutDeadline)
 	defer cancel()
+	slots := webhookSendSlots
 
 	var wg sync.WaitGroup
 	for i, t := range targets {
-		if !acquireSendSlot(ctx) {
+		if !acquireSendSlot(ctx, slots) {
 			unsent := targets[i:]
 			for j := range unsent {
 				errs[i+j] = errFanOutDeadline
@@ -142,8 +208,8 @@ func FanOut(db *gorm.DB, what string, targets []WebhookTarget, send func(Webhook
 		wg.Add(1)
 		go func(i int, t WebhookTarget) {
 			defer wg.Done()
-			err := send(t)
-			<-webhookSendSlots
+			defer func() { <-slots }()
+			err := sendRecovered(what, t, send)
 			errs[i] = err
 			if db != nil {
 				recordWebhookDelivery(db, t, err)
@@ -154,14 +220,34 @@ func FanOut(db *gorm.DB, what string, targets []WebhookTarget, send func(Webhook
 	return errs
 }
 
-// acquireSendSlot takes a send slot, or returns false once ctx is done. A
-// done ctx wins over a free slot.
-func acquireSendSlot(ctx context.Context) bool {
+// errSendPanicked is the error of a send that panicked.
+var errSendPanicked = errors.New("webhook send panicked")
+
+// sendRecovered runs send(t), turning a panic into errSendPanicked (a
+// transient failure).
+func sendRecovered(what string, t WebhookTarget, send func(WebhookTarget) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[webhook] %s: send to %s webhook %d panicked: %v", what, t.Kind, t.ID, r)
+			err = errSendPanicked
+		}
+	}()
+	return send(t)
+}
+
+// acquireSendSlot takes a slot of slots, or returns false once ctx is done.
+// A done ctx wins over a free slot: when both are ready the select may take
+// the slot, so ctx is checked again after it and the slot given back.
+func acquireSendSlot(ctx context.Context, slots chan struct{}) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	select {
-	case webhookSendSlots <- struct{}{}:
+	case slots <- struct{}{}:
+		if ctx.Err() != nil {
+			<-slots
+			return false
+		}
 		return true
 	case <-ctx.Done():
 		return false
@@ -169,27 +255,18 @@ func acquireSendSlot(ctx context.Context) bool {
 }
 
 // classifyWebhookFailure returns the HTTP status of a failed send, if the
-// webhook answered, and whether the failure is permanent: the webhook is gone
-// or refused (401, 403, 404 such as Discord's "Unknown Webhook", 410), its
-// host does not exist (NXDOMAIN), or the dial guard refused its address.
-// Anything else (5xx, 429, a timeout, a reset) is transient, so an outage
-// of Discord or Slack never disables every webhook.
+// webhook answered, and whether the failure is permanent: only an answer
+// whose body proves the webhook is gone or refused (webhookStatusError's
+// permanent). Every webhook host is discord.com, discordapp.com or
+// hooks.slack.com, so a failure that does not name the webhook, a DNS
+// failure or a dial guard refusal among them, hits every webhook at once:
+// those are transient, so an outage, a resolver failure or a block of the
+// server's IP never disables every webhook.
 func classifyWebhookFailure(err error) (status *int, permanent bool) {
 	var se *webhookStatusError
 	if errors.As(err, &se) {
 		s := se.status
-		switch s {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
-			return &s, true
-		}
-		return &s, false
-	}
-	if errors.Is(err, errRefusedAddress) {
-		return nil, true
-	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
-		return nil, true
+		return &s, se.permanent()
 	}
 	return nil, false
 }
@@ -206,11 +283,14 @@ func recordWebhookDelivery(db *gorm.DB, t WebhookTarget, sendErr error) {
 	}
 	var res database.DeliveryResult
 	if sendErr == nil {
+		if t.ConsecutiveFailures == 0 {
+			return // nothing to reset: no write per successful send
+		}
 		res.OK = true
 	} else {
 		res.Status, res.Permanent = classifyWebhookFailure(sendErr)
 	}
-	disabled, err := database.RecordWebhookDelivery(db, t.Kind.table(), t.ID, res, webhookDisableThreshold)
+	disabled, err := database.RecordWebhookDelivery(db, t.Kind.table(), t.ID, t.URL, res, webhookDisableThreshold)
 	if err != nil {
 		log.Printf("[webhook] recording delivery of %s webhook %d: %s", t.Kind, t.ID, database.ErrorSummary(err))
 		return
@@ -229,7 +309,7 @@ func LoadWebhookTargets(db *gorm.DB, kind WebhookKind, where string, args ...any
 	}
 	var targets []WebhookTarget
 	err := db.Model(model).
-		Select("id", "user_id", "url", "type").
+		Select("id", "user_id", "url", "type", "consecutive_failures").
 		Where("("+where+") AND disabled_at IS NULL", args...).
 		Order("id").
 		Find(&targets).Error
