@@ -17,8 +17,9 @@ Entries are ordered newest-first within each section.
   only, never its text, whose detail can quote a webhook URL, and the update
   routes answer a fixed `Database error` (`500`). GORM's log of a failed
   statement no longer fills in the bound values (the URL among them): it
-  shows the placeholders and the same error summary. Both `user_identity`
-  modes.
+  shows the placeholders and the same error summary; those lines now go to
+  the standard log (stderr) instead of GORM's stdout writer. Both
+  `user_identity` modes.
 - **Wallet create quota uses PostgreSQL's clock** — `wallet_create_events`
   times and the one-hour window come from `statement_timestamp()` (taken
   after the quota locks, so times follow lock order), so several backend
