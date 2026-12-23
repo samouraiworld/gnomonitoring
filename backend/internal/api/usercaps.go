@@ -205,6 +205,9 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		}
 		return insert(tx)
 	})
+	// Set after the commit, outside the lock: concurrent creates may set it
+	// out of order, one behind at most until the next count (create or
+	// prune tick).
 	switch {
 	case err == nil && walletWebhooks >= 0:
 		internal.WalletWebhooks.Set(float64(walletWebhooks + 1))

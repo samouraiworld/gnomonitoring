@@ -44,7 +44,6 @@ func TestWalletMode_GlobalWebhookCeiling(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, w.Code, path)
 		assert.JSONEq(t, `{"error":"global_cap_reached"}`, w.Body.String(), path)
 	}
-	assert.Equal(t, float64(maxWalletWebhooks), testutil.ToFloat64(internal.WalletWebhooks))
 	assert.Contains(t, logs.String(), fmt.Sprintf("global ceiling of %d webhooks", maxWalletWebhooks))
 	n, err := database.CountUserWebhooks(db, addr)
 	require.NoError(t, err)
@@ -70,10 +69,14 @@ func TestInsertWithinCap_CeilingConcurrent(t *testing.T) {
 	c.ceiling = 3
 
 	const workers = 10
+	addrs := make([]string, workers)
+	for i := range addrs {
+		addrs[i] = gnoAddress(t, byte(0x10+i))
+	}
 	errs := make(chan error, workers)
 	for i := 0; i < workers; i++ {
 		go func(i int) {
-			addr := gnoAddress(t, byte(0x10+i))
+			addr := addrs[i]
 			errs <- insertWithinCap(db, addr, c, func(tx *gorm.DB) error {
 				return database.InsertMonitoringWebhook(addr, "https://discord.com/api/webhooks/1/x", "d", "discord", "test12", tx)
 			})
@@ -92,6 +95,8 @@ func TestInsertWithinCap_CeilingConcurrent(t *testing.T) {
 	n, err := database.CountWalletWebhooks(db)
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), n)
+	// The create sets count + 1, each refusal the count: 3 either way.
+	assert.Equal(t, 3.0, testutil.ToFloat64(internal.WalletWebhooks))
 }
 
 // clerk_user_id mode has no ceiling either.

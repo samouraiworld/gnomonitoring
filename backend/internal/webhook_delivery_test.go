@@ -318,7 +318,7 @@ func TestFanOut_ResultOfOldURLIgnoredAfterEdit(t *testing.T) {
 	var wh database.WebhookValidator
 	srv, _ := answerServer(t, func(string) (int, string) {
 		// The owner edits the webhook while the send to the old URL runs.
-		require.NoError(t, database.UpdateMonitoringWebhook(db, wh.ID, "u", "d", "https://discord.com/api/webhooks/2/new", "discord", &chain, database.TableWebhookValidator))
+		assert.NoError(t, database.UpdateMonitoringWebhook(db, wh.ID, "u", "d", "https://discord.com/api/webhooks/2/new", "discord", &chain, database.TableWebhookValidator))
 		return http.StatusNotFound, discordGone
 	})
 	wh = database.WebhookValidator{UserID: "u", URL: srv.URL + "/old", Type: "discord", ChainID: &chain}

@@ -32,6 +32,8 @@ const (
 	// webhookDisableThreshold is how many permanent failures in a row
 	// disable a webhook (see classifyWebhookFailure).
 	webhookDisableThreshold = 3
+	// recordTimeout bounds the write of one send's result.
+	recordTimeout = 5 * time.Second
 )
 
 var (
@@ -290,7 +292,16 @@ func recordWebhookDelivery(db *gorm.DB, t WebhookTarget, sendErr error) {
 	} else {
 		res.Status, res.Permanent = classifyWebhookFailure(sendErr)
 	}
-	disabled, err := database.RecordWebhookDelivery(db, t.Kind.table(), t.ID, t.URL, res, webhookDisableThreshold)
+	// The write holds the send slot: bound it, so a row lock or a slow
+	// database cannot keep the slot (and every fan-out waiting for it).
+	ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[webhook] recording delivery of %s webhook %d panicked: %v", t.Kind, t.ID, r)
+		}
+	}()
+	disabled, err := database.RecordWebhookDelivery(db.WithContext(ctx), t.Kind.table(), t.ID, t.URL, res, webhookDisableThreshold)
 	if err != nil {
 		log.Printf("[webhook] recording delivery of %s webhook %d: %s", t.Kind, t.ID, database.ErrorSummary(err))
 		return
