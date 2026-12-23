@@ -309,8 +309,8 @@ func PruneWalletCreateEvents(db *gorm.DB, window time.Duration, batch int) (int6
 }
 
 // CountWalletCreateEvents returns how many wallet create events happened in
-// the last window, by PostgreSQL time: all addresses together, and userID
-// alone.
+// the last window, by PostgreSQL time (the statement's, see
+// InsertWalletCreateEvent): all addresses together, and userID alone.
 func CountWalletCreateEvents(db *gorm.DB, window time.Duration, userID string) (total, user int64, err error) {
 	row := struct {
 		Total int64
@@ -318,16 +318,18 @@ func CountWalletCreateEvents(db *gorm.DB, window time.Duration, userID string) (
 	}{}
 	err = db.Model(&WalletCreateEvent{}).
 		Select("COUNT(*) AS total, COUNT(*) FILTER (WHERE user_id = ?) AS \"user\"", userID).
-		Where("created_at >= now() - make_interval(secs => ?)", window.Seconds()).
+		Where("created_at >= statement_timestamp() - make_interval(secs => ?)", window.Seconds()).
 		Scan(&row).Error
 	return row.Total, row.User, err
 }
 
 // InsertWalletCreateEvent records that userID created a row now, by
-// PostgreSQL time (the start of the current transaction): every instance
-// then uses the same clock for the quota window.
+// PostgreSQL time: every instance then uses the same clock for the quota
+// window. statement_timestamp(), not now() (the transaction start): the
+// create transaction waits for its locks first, and events taken in lock
+// order then get times in that order.
 func InsertWalletCreateEvent(db *gorm.DB, userID string) error {
-	return db.Exec(`INSERT INTO wallet_create_events (user_id, created_at) VALUES (?, now())`, userID).Error
+	return db.Exec(`INSERT INTO wallet_create_events (user_id, created_at) VALUES (?, statement_timestamp())`, userID).Error
 }
 
 // CountUserAlertContacts returns how many alert contacts userID owns.

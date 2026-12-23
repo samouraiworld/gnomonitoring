@@ -199,7 +199,7 @@ func CreateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		Find(&exists).Error
 
 	if err != nil {
-		log.Printf("[govdao] webhook duplicate check: %s", dbErrorSummary(err))
+		log.Printf("[govdao] webhook duplicate check: %s", database.ErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
@@ -286,8 +286,9 @@ func UpdateWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 
 	err = database.UpdateMonitoringWebhook(db, webhook.ID, webhook.UserID, webhook.Description, webhook.URL, webhook.Type, webhook.ChainID, "webhook_gov_daos")
 	if err != nil {
-		log.Println(err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		// The error detail can quote the row, URL and token included.
+		log.Printf("[govdao] webhook update: %s", database.ErrorSummary(err))
+		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -367,7 +368,7 @@ func CreateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 		Find(&exists).Error
 
 	if err != nil {
-		log.Printf("[validator] webhook duplicate check: %s", dbErrorSummary(err))
+		log.Printf("[validator] webhook duplicate check: %s", database.ErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
@@ -445,7 +446,9 @@ func UpdateMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 
 	err = database.UpdateMonitoringWebhook(db, webhook.ID, webhook.UserID, webhook.Description, webhook.URL, webhook.Type, webhook.ChainID, "webhook_validators")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		// The error detail can quote the row, URL and token included.
+		log.Printf("[validator] webhook update: %s", database.ErrorSummary(err))
+		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -695,7 +698,7 @@ func InsertAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		if err := db.Model(&database.WebhookValidator{}).
 			Where("id = ? AND user_id = ?", input.IDwebhook, userID).
 			Count(&count).Error; err != nil {
-			log.Printf("[alert-contacts] webhook ownership check: %s", dbErrorSummary(err))
+			log.Printf("[alert-contacts] webhook ownership check: %s", database.ErrorSummary(err))
 			http.Error(w, "Database error", http.StatusInternalServerError)
 			return
 		}

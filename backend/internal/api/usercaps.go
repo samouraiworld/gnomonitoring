@@ -102,7 +102,7 @@ func capReached(w http.ResponseWriter, db *gorm.DB, userID string, c userCap) bo
 	n, err := c.count(db, userID)
 	if err != nil {
 		// The driver error may name tables or values: log it, never send it.
-		log.Printf("[usercaps] counting %s: %s", c.what, dbErrorSummary(err))
+		log.Printf("[usercaps] counting %s: %s", c.what, database.ErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return true
 	}
@@ -200,7 +200,7 @@ func startWalletCreateEventPruner(db *gorm.DB) {
 			defer ticker.Stop()
 			for range ticker.C {
 				if _, err := pruneWalletCreateEvents(db); err != nil {
-					log.Printf("[usercaps] pruning wallet create events: %s", dbErrorSummary(err))
+					log.Printf("[usercaps] pruning wallet create events: %s", database.ErrorSummary(err))
 				}
 			}
 		}()
@@ -224,7 +224,7 @@ func pruneWalletCreateEvents(db *gorm.DB) (int64, error) {
 
 // writeInsertWithinCapError answers the refusals of insertWithinCap (409 at
 // the address cap, 429 at the create quota) and returns true. For any other
-// error it logs a summary of it (dbErrorSummary: a driver error's text can
+// error it logs a summary of it (database.ErrorSummary: a driver error's text can
 // quote row values, such as a webhook URL and its token) and answers a fixed
 // 500; with no error it writes nothing and returns false.
 func writeInsertWithinCapError(w http.ResponseWriter, err error, c userCap) bool {
@@ -240,7 +240,7 @@ func writeInsertWithinCapError(w http.ResponseWriter, err error, c userCap) bool
 	case errors.Is(err, errQuotaBusy):
 		writeQuota429(w, "quota_busy", quotaBusyRetryAfter)
 	default:
-		log.Printf("[usercaps] creating %s: %s", c.what, dbErrorSummary(err))
+		log.Printf("[usercaps] creating %s: %s", c.what, database.ErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 	}
 	return true

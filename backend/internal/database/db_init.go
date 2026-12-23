@@ -9,7 +9,6 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type Govdao struct {
@@ -507,7 +506,8 @@ func ApplyDailyParticipationsVacuumTuning(db *gorm.DB) error {
 func InitDB(dsn string) (*gorm.DB, error) {
 	dsn = ensureUTCTimeZone(dsn)
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Error),
+		// Not logger.Default: it logs failed statements with their values.
+		Logger: newGormLogger(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("DB opening error: %w", err)

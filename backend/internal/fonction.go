@@ -452,6 +452,10 @@ func isPublicUnicastIP(ip net.IP) bool {
 	return true
 }
 
+// errRefusedAddress marks a dial guardedDialContext refused; its message
+// names the host and address only.
+var errRefusedAddress = errors.New("webhook address refused")
+
 // guardedDialContext resolves the target address and refuses to connect if
 // any resolved IP is not a public unicast address. This closes the
 // DNS-rebinding gap left by registration-time-only URL validation
@@ -469,11 +473,11 @@ func guardedDialContext(ctx context.Context, network, addr string) (net.Conn, er
 		return nil, err
 	}
 	if len(ips) == 0 {
-		return nil, fmt.Errorf("no addresses found for %s", host)
+		return nil, fmt.Errorf("no addresses found for %s: %w", host, errRefusedAddress)
 	}
 	for _, ip := range ips {
 		if !isPublicUnicastIP(ip) {
-			return nil, fmt.Errorf("refusing to dial non-public address %s (resolved from %s)", ip, host)
+			return nil, fmt.Errorf("refusing to dial non-public address %s (resolved from %s): %w", ip, host, errRefusedAddress)
 		}
 	}
 	// Try every validated address in order rather than only ips[0]: a

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/testoutils"
@@ -41,16 +42,30 @@ func TestWalletCreateEvents_WindowUsesPostgresTime(t *testing.T) {
 	require.NoError(t, database.InsertWalletCreateEvent(db, addr))
 	require.NoError(t, database.InsertWalletCreateEvent(db, addr))
 	require.NoError(t, db.Exec(`UPDATE wallet_create_events SET created_at = now() - make_interval(secs => ?)
-		WHERE id = (SELECT MIN(id) FROM wallet_create_events)`, (walletCreateWindow + time.Second).Seconds()).Error)
+		WHERE id = (SELECT MIN(id) FROM wallet_create_events)`, (walletCreateWindow+time.Second).Seconds()).Error)
 
 	total, mine, err := database.CountWalletCreateEvents(db, walletCreateWindow, addr)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), total)
 	assert.Equal(t, int64(1), mine)
 
-	var skew float64
-	require.NoError(t, db.Raw(`SELECT EXTRACT(EPOCH FROM now() - MAX(created_at)) FROM wallet_create_events`).Scan(&skew).Error)
-	assert.Less(t, skew, 60.0, "the event time is the database's now()")
+}
+
+// An event is dated when its statement runs, not when its transaction began:
+// a create that waited for the quota locks gets the time it passed them.
+func TestWalletCreateEvents_StatementTime(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	var lag float64
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SELECT pg_sleep(0.3)`).Error; err != nil {
+			return err
+		}
+		if err := database.InsertWalletCreateEvent(tx, "g1late"); err != nil {
+			return err
+		}
+		return tx.Raw(`SELECT EXTRACT(EPOCH FROM MAX(created_at) - now()) FROM wallet_create_events`).Scan(&lag).Error
+	}))
+	assert.GreaterOrEqual(t, lag, 0.3, "created_at is past the transaction start by the wait")
 }
 
 // The pruner deletes old events in batches and leaves recent ones. Rows
@@ -86,14 +101,14 @@ func TestDBErrorSummary_HidesValues(t *testing.T) {
 		Severity: "ERROR", Code: "23505", ConstraintName: "idx_webhook_url", TableName: "webhook_gov_daos",
 		Message: "duplicate key value violates unique constraint", Detail: "Key (url)=(" + leakyURL + ") already exists.",
 	}
-	got := dbErrorSummary(fmt.Errorf("insert: %w", pgErr))
+	got := database.ErrorSummary(fmt.Errorf("insert: %w", pgErr))
 	assert.Equal(t, `postgres ERROR SQLSTATE 23505 (constraint "idx_webhook_url", table "webhook_gov_daos")`, got)
 
-	got = dbErrorSummary(fmt.Errorf("encode %q: %w", leakyURL, errors.New("unable to encode "+leakyURL)))
+	got = database.ErrorSummary(fmt.Errorf("encode %q: %w", leakyURL, errors.New("unable to encode "+leakyURL)))
 	assert.NotContains(t, got, "tOkEn")
 	assert.Equal(t, "database error of type *errors.errorString", got)
 
-	assert.Equal(t, "context deadline exceeded", dbErrorSummary(fmt.Errorf("x %s: %w", leakyURL, context.DeadlineExceeded)))
+	assert.Equal(t, "context deadline exceeded", database.ErrorSummary(fmt.Errorf("x %s: %w", leakyURL, context.DeadlineExceeded)))
 }
 
 // A failed create logs the SQLSTATE and constraint, never the error text,
@@ -132,6 +147,15 @@ func TestSampleBudget_CheckedBeforeLookup(t *testing.T) {
 	for i := 0; i < samplePerUserBurst; i++ {
 		assert.True(t, govdaoSamples.allow("fresh"), "a failed lookup took no token (%d)", i)
 	}
+
+	// An empty global bucket is seen before the lookup too.
+	for i := 0; govdaoSamples.global.TokensAt(time.Unix(1_700_000_000, 0)) >= 1; i++ {
+		require.True(t, govdaoSamples.allow(fmt.Sprintf("drain-%d", i)))
+	}
+	logs.Reset()
+	sendGovdaoSampleBestEffort(db, "untouched", "test12", "discord", leakyURL)
+	assert.Contains(t, logs.String(), "sample budget exhausted")
+	assert.NotContains(t, logs.String(), "sample for", "no lookup past the global budget")
 }
 
 // hasToken neither takes a token nor adds the key to the visitors.

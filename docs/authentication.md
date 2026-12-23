@@ -335,9 +335,12 @@ the server post to Discord or Slack once per request.
 A webhook URL carries its secret token, so logs never show it whole: send
 failures log it redacted (`https://discord.com/api/webhooks/<id>/<redacted>`,
 `https://hooks.slack.com/services/<team>/<bot>/<redacted>`, any other URL as
-its host only), and the user routes log a database error by its SQLSTATE,
-constraint and table only, never its text (a PostgreSQL error detail can quote
-the URL).
+its host only; a transport error keeps its cause only when it is a network
+error or a timeout). The webhook create and update routes log a database
+error by its SQLSTATE, constraint and table only, never its text (a PostgreSQL
+error detail can quote the URL), and answer a fixed `Database error`. GORM's
+own log of a failed statement shows the SQL with its placeholders, not the
+bound values, and the same error summary.
 
 Startup and `-check-config` refuse:
 

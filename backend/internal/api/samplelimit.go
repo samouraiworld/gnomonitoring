@@ -90,7 +90,7 @@ func sendGovdaoSampleBestEffort(db *gorm.DB, userID, chainID, typ, url string) {
 	}
 	last, err := database.GetLastGovDaoInfoByChain(db, chainID)
 	if err != nil {
-		log.Printf("[govdao] sample for %s: %s", chainID, dbErrorSummary(err))
+		log.Printf("[govdao] sample for %s: %s", chainID, database.ErrorSummary(err))
 		return
 	}
 	if !govdaoSamples.allow(userID) {

@@ -2,9 +2,13 @@ package internal
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -27,10 +31,16 @@ func TestRedactWebhookURL(t *testing.T) {
 		{"https://discord.com/api/v10/webhooks/123/" + secretToken + "/slack", "https://discord.com/api/v10/webhooks/123/<redacted>"},
 		{"https://discord.com/api/webhooks/123/" + secretToken + "?thread_id=9", "https://discord.com/api/webhooks/123/<redacted>"},
 		{"https://hooks.slack.com/services/T0001/B0002/" + secretToken, "https://hooks.slack.com/services/T0001/B0002/<redacted>"},
-		{"https://hooks.slack.com/services/" + secretToken, "https://hooks.slack.com/services/<redacted>"},
+		{"https://hooks.slack.com/services/" + secretToken, "https://hooks.slack.com/<redacted>"},
+		{"https://hooks.slack.com/services/t1/b1/" + secretToken, "https://hooks.slack.com/<redacted>"},
+		{"https://discord.com/x/" + secretToken + "/webhooks/1/y", "https://discord.com/<redacted>"},
+		{"https://discord.com/api/webhooks/123%2F" + secretToken + "/x", "https://discord.com/<redacted>"},
+		{"https://discord.com/api/webhooks/" + secretToken + "/x", "https://discord.com/<redacted>"},
+		{"https://discord.com/api/" + secretToken + "/webhooks/1/x", "https://discord.com/<redacted>"},
 		{"https://example.com/hook/" + secretToken, "https://example.com/<redacted>"},
 		{"https://user:" + secretToken + "@example.com/x", "https://example.com/<redacted>"},
-		{"https://discord.com/api/webhooks/" + secretToken, "https://discord.com/api/webhooks/<redacted>"},
+		{"https://discord.com/api/webhooks/" + secretToken, "https://discord.com/<redacted>"},
+		{"https://discord.com/api/webhooks/123", "https://discord.com/api/webhooks/<redacted>"},
 		{"https://example.com", "https://example.com/<redacted>"},
 		{"https://example.com/?key=" + secretToken, "https://example.com/<redacted>"},
 		{"not a url " + secretToken, "<redacted>"},
@@ -70,6 +80,23 @@ func TestSenders_TransportErrorHidesToken(t *testing.T) {
 			assert.Contains(t, err.Error(), "<redacted>")
 		})
 	}
+}
+
+// A url.Error keeps only network and timeout causes as text: any other
+// cause, such as a bad redirect Location quoted whole, becomes its type.
+func TestScrubURLError_Cause(t *testing.T) {
+	target := "https://discord.com/api/webhooks/1/" + secretToken
+	bad := &url.Error{Op: "Post", URL: target, Err: fmt.Errorf("failed to parse Location header %q: %w", target, errors.New("bad"))}
+	// Scrubbed before it is wrapped: fmt.Errorf copies the message.
+	got := fmt.Errorf("send: %w", scrubURLError(bad)).Error()
+	assert.NotContains(t, got, secretToken)
+	assert.Equal(t, `send: Post "https://discord.com/api/webhooks/1/<redacted>": *fmt.wrapError`, got)
+
+	dial := &url.Error{Op: "Post", URL: target, Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}
+	assert.Equal(t, `Post "https://discord.com/api/webhooks/1/<redacted>": dial tcp: connection refused`, scrubURLError(dial).Error())
+
+	refused := &url.Error{Op: "Post", URL: target, Err: fmt.Errorf("refusing to dial non-public address 10.0.0.1 (resolved from h): %w", errRefusedAddress)}
+	assert.Contains(t, scrubURLError(refused).Error(), "refusing to dial non-public address 10.0.0.1")
 }
 
 // statusServer answers every request with status and counts the requests

@@ -12,11 +12,16 @@ Entries are ordered newest-first within each section.
 - **Webhook tokens kept out of the logs** — a failed Discord or Slack send
   logs the webhook URL redacted (`.../webhooks/<id>/<redacted>`,
   `.../services/<team>/<bot>/<redacted>`, other URLs as their host only),
-  also inside transport errors, which quote the URL. The create routes log a
-  database error by its SQLSTATE, constraint and table only, never its text,
-  whose detail can quote a webhook URL. Both `user_identity` modes.
+  also inside transport errors, which quote the URL. The webhook create and
+  update routes log a database error by its SQLSTATE, constraint and table
+  only, never its text, whose detail can quote a webhook URL, and the update
+  routes answer a fixed `Database error` (`500`). GORM's log of a failed
+  statement no longer fills in the bound values (the URL among them): it
+  shows the placeholders and the same error summary. Both `user_identity`
+  modes.
 - **Wallet create quota uses PostgreSQL's clock** — `wallet_create_events`
-  times and the one-hour window come from `now()`, so several backend
+  times and the one-hour window come from `statement_timestamp()` (taken
+  after the quota locks, so times follow lock order), so several backend
   instances share one window. Old events are pruned every 10 minutes in
   batches of 1,000 with `FOR UPDATE SKIP LOCKED` (instances pruning at once
   skip each other's rows), no longer inside the create transaction, which
