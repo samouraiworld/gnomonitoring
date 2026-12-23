@@ -245,6 +245,20 @@ When an alert is sent, it includes the chain identifier:
 [gnoland1] CRITICAL: Validator onbloc-val-02 missed 30 blocks (#67890-#67919)
 ```
 
+**Delivery and failing webhooks:**
+
+Each alert, notice or report is sent to its webhooks in parallel, at most 16
+sends at once for the whole process; a webhook still waiting 60 seconds after
+its fan-out started is skipped (logged, counted in
+`gnoland_webhook_sends_unsent_total`), not retried. A webhook that answers
+401, 403, 404 (Discord's "Unknown Webhook"), 410, whose host does not exist,
+or whose address is refused, 3 times in a row is disabled: alerts skip it
+(`gnoland_webhooks_auto_disabled_total`). Other failures (5xx, 429, timeouts)
+never disable a webhook. `GET /webhooks/validator` and `GET /webhooks/govdao`
+show each webhook's `consecutive_failures`, `last_failure_at`, `last_status`
+(HTTP status of the last failed send, `null` when it got no answer) and
+`disabled_at` (`null` while enabled); any `PUT` of the webhook re-enables it.
+
 ### Telegram Bot Multi-Chain Support
 
 The Telegram validator bot includes commands to switch between chains on a per-chat basis.
