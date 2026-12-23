@@ -111,6 +111,7 @@ type WebhookAdmin struct {
 	Description string  `json:"description"`
 	ChainID     *string `json:"chain_id"`
 	Kind        string  `json:"kind"` // "govdao" or "validator"
+	WebhookDeliveryState
 }
 
 // GetAllWebhooksAdmin returns all webhooks from both tables.
@@ -125,6 +126,7 @@ func GetAllWebhooksAdmin(db *gorm.DB) ([]WebhookAdmin, error) {
 		result = append(result, WebhookAdmin{
 			ID: w.ID, UserID: w.UserID, URL: w.URL, Type: w.Type,
 			Description: w.Description, ChainID: w.ChainID, Kind: "govdao",
+			WebhookDeliveryState: w.WebhookDeliveryState,
 		})
 	}
 
@@ -136,6 +138,7 @@ func GetAllWebhooksAdmin(db *gorm.DB) ([]WebhookAdmin, error) {
 		result = append(result, WebhookAdmin{
 			ID: w.ID, UserID: w.UserID, URL: w.URL, Type: w.Type,
 			Description: w.Description, ChainID: w.ChainID, Kind: "validator",
+			WebhookDeliveryState: w.WebhookDeliveryState,
 		})
 	}
 

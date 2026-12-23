@@ -232,6 +232,11 @@ func Init() {
 		prometheus.MustRegister(ChainMempoolTxCount)
 		prometheus.MustRegister(ChainValsetSize)
 		prometheus.MustRegister(ChainBFTMarginPercent)
+		// Outbound webhooks (defined in internal, which cannot import this
+		// package).
+		prometheus.MustRegister(internal.WebhookSendsUnsent)
+		prometheus.MustRegister(internal.WebhooksAutoDisabled)
+		prometheus.MustRegister(internal.WalletWebhooks)
 	})
 }
 

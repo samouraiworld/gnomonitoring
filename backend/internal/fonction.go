@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/telegram"
 	"gopkg.in/yaml.v2"
 	"gorm.io/gorm"
@@ -755,7 +754,7 @@ func SendDiscordEmbed(embed DiscordEmbed, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("discord webhook HTTP status: %d", resp.StatusCode)
+		return &webhookStatusError{service: "discord", status: resp.StatusCode}
 	}
 	return nil
 }
@@ -786,7 +785,7 @@ func SendDiscordAlertEmbed(content string, allowed DiscordAllowedMentions, embed
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("discord webhook HTTP status: %d", resp.StatusCode)
+		return &webhookStatusError{service: "discord", status: resp.StatusCode}
 	}
 	return nil
 }
@@ -802,7 +801,7 @@ func SendDiscordAlert(msg string, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("discord webhook HTTP status: %d", resp.StatusCode)
+		return &webhookStatusError{service: "discord", status: resp.StatusCode}
 	}
 	return nil
 }
@@ -818,7 +817,7 @@ func SendSlackAlert(msg string, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("slack webhook HTTP status: %d", resp.StatusCode)
+		return &webhookStatusError{service: "slack", status: resp.StatusCode}
 	}
 	return nil
 }
@@ -855,24 +854,52 @@ func SendSlackBlocks(blocks []SlackBlock, webhookURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("slack webhook HTTP status: %d", resp.StatusCode)
+		return &webhookStatusError{service: "slack", status: resp.StatusCode}
 	}
 	return nil
 }
 
-func SendAllValidatorAlerts(chainID string, missed int, today, level, addr, moniker string, start_height, end_height int64, db *gorm.DB) error {
-	type Webhook struct {
-		UserID  string
-		URL     string
-		Type    string
-		ID      int
-		ChainID *string
+// sendAlertTo posts data to one Discord or Slack validator webhook. The
+// type CHECK constraint of the webhook tables allows no other type.
+func sendAlertTo(t WebhookTarget, data AlertData) error {
+	switch t.Type {
+	case "discord":
+		content, embed := RenderAlertDiscordEmbed(data)
+		return SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(data.Mentions), embed, t.URL)
+	case "slack":
+		return SendSlackBlocks(RenderAlertSlackBlocks(data), t.URL)
 	}
-	var webhooks []Webhook
-	if err := db.Model(&database.WebhookValidator{}).
-		Where("chain_id = ? OR chain_id IS NULL", chainID).
-		Find(&webhooks).Error; err != nil {
-		return fmt.Errorf("failed to fetch webhooks: %w", err)
+	return nil
+}
+
+// logFanOutFailures logs each failed send of a fan-out, URL redacted. Sends
+// the deadline skipped are already logged, together, by FanOut.
+func logFanOutFailures(what string, targets []WebhookTarget, errs []error) {
+	for i, err := range errs {
+		if err != nil && !errors.Is(err, errFanOutDeadline) {
+			log.Printf("❌ Failed to send %s to %s (%s): %v", what, RedactWebhookURL(targets[i].URL), targets[i].Type, err)
+		}
+	}
+}
+
+// chainValidatorWebhooks returns the enabled validator webhooks following
+// chainID: those set to it, and those with no chain (every chain).
+func chainValidatorWebhooks(db *gorm.DB, chainID string) ([]WebhookTarget, error) {
+	targets, err := LoadWebhookTargets(db, WebhookKindValidator, "chain_id = ? OR chain_id IS NULL", chainID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch webhooks: %w", err)
+	}
+	return targets, nil
+}
+
+// SendAllValidatorAlerts sends a missed-block alert for validator addr to
+// every validator webhook following chainID, each tagging its owner's
+// contacts for moniker, and to the Telegram chats following addr. A contact
+// lookup failure sends that webhook untagged and is returned at the end.
+func SendAllValidatorAlerts(chainID string, missed int, today, level, addr, moniker string, start_height, end_height int64, db *gorm.DB) error {
+	targets, err := chainValidatorWebhooks(db, chainID)
+	if err != nil {
+		return err
 	}
 
 	var alertLevel AlertLevel
@@ -899,88 +926,71 @@ func SendAllValidatorAlerts(chainID string, missed int, today, level, addr, moni
 		},
 	}
 
-	for _, wh := range webhooks {
-		whData := data
-		mentions, err := mentionsForAlert(db, level, wh.Type, wh.UserID, moniker, wh.ID)
+	// Contacts are looked up before the fan-out, one query at a time, so
+	// the parallel sends do not also mean parallel database reads.
+	var lookupErrs []error
+	mentions := make(map[int][]string, len(targets))
+	for _, wh := range targets {
+		m, err := mentionsForAlert(db, level, wh.Type, wh.UserID, moniker, wh.ID)
 		if err != nil {
-			return fmt.Errorf("failed to fetch mentions: %w", err)
-		}
-		whData.Mentions = mentions
-
-		switch wh.Type {
-		case "discord":
-			content, embed := RenderAlertDiscordEmbed(whData)
-			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(whData.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
-				continue
-			}
-		case "slack":
-			blocks := RenderAlertSlackBlocks(whData)
-			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
-				continue
-			}
-		default:
+			lookupErrs = append(lookupErrs, fmt.Errorf("failed to fetch mentions for webhook %d: %w", wh.ID, err))
 			continue
 		}
+		mentions[wh.ID] = m
 	}
+
+	errs := FanOut(db, "validator alert", targets, func(wh WebhookTarget) error {
+		whData := data
+		whData.Mentions = mentions[wh.ID]
+		return sendAlertTo(wh, whData)
+	})
+	logFanOutFailures("alert", targets, errs)
 
 	text := RenderAlertTelegramHTML(data)
 	if err := telegram.MsgTelegramAlert(text, addr, chainID, Config.TokenTelegramValidator, "validator", db); err != nil {
 		log.Printf("❌ MsgTelegramAlert: %v", err)
 	}
 
-	return nil
+	return errors.Join(lookupErrs...)
 }
 
+// SendUserReportAlert sends msg to every enabled validator webhook userID
+// set to chainID. One failing webhook must not cost the user's other
+// webhooks the report: every send is tried and the failures are returned
+// together.
 func SendUserReportAlert(userID, chainID, msg string, db *gorm.DB) error {
-	type Webhook struct {
-		URL  string
-		Type string
-	}
-
-	var webhooks []Webhook
-	if err := db.Model(&database.WebhookValidator{}).
-		Select("url", "type").
-		Where("user_id = ? AND chain_id = ?", userID, chainID).
-		Find(&webhooks).Error; err != nil {
+	targets, err := LoadWebhookTargets(db, WebhookKindValidator, "user_id = ? AND chain_id = ?", userID, chainID)
+	if err != nil {
 		return fmt.Errorf("failed to fetch webhooks for user %s: %w", userID, err)
 	}
 
-	// One failing webhook must not cost the user's other webhooks the
-	// report: every send is tried and the failures are returned together.
-	var errs []error
-	for _, wh := range webhooks {
+	sendErrs := FanOut(db, "user report", targets, func(wh WebhookTarget) error {
 		switch wh.Type {
 		case "discord":
-			if err := SendDiscordAlert(msg, wh.URL); err != nil {
-				errs = append(errs, fmt.Errorf("failed to send Discord alert to %s: %w", RedactWebhookURL(wh.URL), err))
-			}
+			return SendDiscordAlert(msg, wh.URL)
 		case "slack":
-			if err := SendSlackAlert(msg, wh.URL); err != nil {
-				errs = append(errs, fmt.Errorf("failed to send Slack alert to %s: %w", RedactWebhookURL(wh.URL), err))
-			}
-		default:
-			log.Printf("⚠️ Unknown webhook type for user %s: %s", userID, wh.Type)
+			return SendSlackAlert(msg, wh.URL)
+		}
+		log.Printf("⚠️ Unknown webhook type for user %s: %s", userID, wh.Type)
+		return nil
+	})
+
+	var errs []error
+	for i, err := range sendErrs {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to send %s report to %s: %w", targets[i].Type, RedactWebhookURL(targets[i].URL), err))
 		}
 	}
-
 	return errors.Join(errs...)
 }
-func SendResolveValidator(chainID, addr, moniker string, resumeHeight int64, db *gorm.DB) error {
-	type Webhook struct {
-		UserID  string
-		URL     string
-		Type    string
-		ID      int
-		ChainID *string
-	}
 
-	var webhooks []Webhook
-	if err := db.Model(&database.WebhookValidator{}).
-		Where("chain_id = ? OR chain_id IS NULL", chainID).
-		Find(&webhooks).Error; err != nil {
-		return fmt.Errorf("failed to fetch webhooks: %w", err)
+// SendResolveValidator sends the RESOLVED notice of validator addr to every
+// validator webhook following chainID and to the Telegram chats following
+// addr.
+func SendResolveValidator(chainID, addr, moniker string, resumeHeight int64, db *gorm.DB) error {
+	targets, err := chainValidatorWebhooks(db, chainID)
+	if err != nil {
+		return err
 	}
 
 	data := AlertData{
@@ -994,22 +1004,9 @@ func SendResolveValidator(chainID, addr, moniker string, resumeHeight int64, db 
 		},
 	}
 
-	for _, wh := range webhooks {
-		switch wh.Type {
-		case "discord":
-			content, embed := RenderAlertDiscordEmbed(data)
-			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(data.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
-				continue
-			}
-		case "slack":
-			blocks := RenderAlertSlackBlocks(data)
-			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
-				continue
-			}
-		}
-	}
+	errs := FanOut(db, "RESOLVED", targets, func(wh WebhookTarget) error { return sendAlertTo(wh, data) })
+	logFanOutFailures("alert", targets, errs)
+
 	text := RenderAlertTelegramHTML(data)
 	if err := telegram.MsgTelegramAlert(text, addr, chainID, Config.TokenTelegramValidator, "validator", db); err != nil {
 		log.Printf("❌ MsgTelegramAlert: %v", err)
@@ -1022,37 +1019,13 @@ func SendResolveValidator(chainID, addr, moniker string, resumeHeight int64, db 
 // to the Telegram subscribers of that validator. Unlike missed-block alerts it
 // never carries contact mentions: a lagging validator misses no block.
 func SendLatencyValidator(chainID, addr string, data AlertData, db *gorm.DB) error {
-	type Webhook struct {
-		UserID  string
-		URL     string
-		Type    string
-		ID      int
-		ChainID *string
+	targets, err := chainValidatorWebhooks(db, chainID)
+	if err != nil {
+		return err
 	}
 
-	var webhooks []Webhook
-	if err := db.Model(&database.WebhookValidator{}).
-		Where("chain_id = ? OR chain_id IS NULL", chainID).
-		Find(&webhooks).Error; err != nil {
-		return fmt.Errorf("failed to fetch webhooks: %w", err)
-	}
-
-	for _, wh := range webhooks {
-		switch wh.Type {
-		case "discord":
-			content, embed := RenderAlertDiscordEmbed(data)
-			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(data.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
-				continue
-			}
-		case "slack":
-			blocks := RenderAlertSlackBlocks(data)
-			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
-				continue
-			}
-		}
-	}
+	errs := FanOut(db, "latency alert", targets, func(wh WebhookTarget) error { return sendAlertTo(wh, data) })
+	logFanOutFailures("alert", targets, errs)
 
 	text := RenderAlertTelegramHTML(data)
 	if err := telegram.MsgTelegramAlert(text, addr, chainID, Config.TokenTelegramValidator, "validator", db); err != nil {
@@ -1078,47 +1051,34 @@ func SendChainAlertWithMentions(chainID string, data AlertData, db *gorm.DB) err
 }
 
 func sendChainAlert(chainID string, data AlertData, withMentions bool, db *gorm.DB) error {
-	type Webhook struct {
-		UserID  string
-		URL     string
-		Type    string
-		ID      int
-		ChainID *string
+	targets, err := chainValidatorWebhooks(db, chainID)
+	if err != nil {
+		return err
 	}
 
-	var webhooks []Webhook
-	if err := db.Model(&database.WebhookValidator{}).
-		Where("chain_id = ? OR chain_id IS NULL", chainID).
-		Find(&webhooks).Error; err != nil {
-		return fmt.Errorf("failed to fetch webhooks: %w", err)
-	}
-	for _, wh := range webhooks {
-		whData := data
-		if withMentions {
-			mentions, err := chainMentionsForAlert(db, string(data.Level), wh.Type, wh.UserID, wh.ID, chainID)
+	mentions := make(map[int][]string, len(targets))
+	if withMentions {
+		for _, wh := range targets {
+			m, err := chainMentionsForAlert(db, string(data.Level), wh.Type, wh.UserID, wh.ID, chainID)
 			if err != nil {
 				// One webhook's lookup failure must not cost every other
 				// subscriber the alert: send this one untagged.
 				log.Printf("❌ Failed to fetch mentions for webhook %d: %v", wh.ID, err)
-				mentions = nil
-			}
-			whData.Mentions = mentions
-		}
-		switch wh.Type {
-		case "discord":
-			content, embed := RenderAlertDiscordEmbed(whData)
-			if err := SendDiscordAlertEmbed(content, DiscordAllowedMentionsFor(whData.Mentions), embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
 				continue
 			}
-		case "slack":
-			blocks := RenderAlertSlackBlocks(whData)
-			if err := SendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, err)
-				continue
-			}
+			mentions[wh.ID] = m
 		}
 	}
+
+	errs := FanOut(db, "chain alert", targets, func(wh WebhookTarget) error {
+		whData := data
+		if withMentions {
+			whData.Mentions = mentions[wh.ID]
+		}
+		return sendAlertTo(wh, whData)
+	})
+	logFanOutFailures("alert", targets, errs)
+
 	text := RenderAlertTelegramHTML(data)
 	if err := telegram.MsgTelegramChain(text, chainID, Config.TokenTelegramValidator, "validator", db); err != nil {
 		log.Printf("❌ MsgTelegramChain: %v", err)
@@ -1126,26 +1086,35 @@ func sendChainAlert(chainID string, data AlertData, withMentions bool, db *gorm.
 	return nil
 }
 
-func MultiSendReportGovdao(chainID string, id int, title, urlgnoweb, urltx string, db *gorm.DB) error {
+// chainGovDAOWebhooks returns the enabled GovDAO webhooks following chainID:
+// those set to it, and those with no chain (every chain).
+func chainGovDAOWebhooks(db *gorm.DB, chainID string) ([]WebhookTarget, error) {
+	targets, err := LoadWebhookTargets(db, WebhookKindGovDAO, "chain_id = ? OR chain_id IS NULL", chainID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch webhooks: %w", err)
+	}
+	return targets, nil
+}
 
-	type Webhook struct {
-		UserID        string
-		URL           string
-		Type          string
-		LastCheckedID int
+// MultiSendReportGovdao sends new proposal id of chainID to the GovDAO
+// webhooks following chainID and to the GovDAO Telegram chats.
+func MultiSendReportGovdao(chainID string, id int, title, urlgnoweb, urltx string, db *gorm.DB) error {
+	targets, err := chainGovDAOWebhooks(db, chainID)
+	if err != nil {
+		return err
 	}
-	var webhooks []Webhook
-	if err := db.Model(&database.WebhookGovDAO{}).Find(&webhooks).Error; err != nil {
-		return fmt.Errorf("failed to fetch webhooks: %w", err)
-	}
-	for _, wh := range webhooks {
-		if err := SendReportGovdao(chainID, id, title, urlgnoweb, urltx, wh.Type, wh.URL); err != nil {
+	errs := FanOut(db, "GovDAO proposal", targets, func(wh WebhookTarget) error {
+		return SendReportGovdao(chainID, id, title, urlgnoweb, urltx, wh.Type, wh.URL)
+	})
+	for _, err := range errs {
+		// SendReportGovdao's error already names the redacted URL.
+		if err != nil && !errors.Is(err, errFanOutDeadline) {
 			log.Printf("❌ SendReportGovdao: %v", err)
 		}
 	}
 	// build msg for telegram and send to all chatids
 	msg := telegram.FormatTelegramMsg(chainID, id, title, urlgnoweb, urltx)
-	err := telegram.MsgTelegramGovdao(msg, chainID, Config.TokenTelegramGovdao, Config.DefaultChain, EnabledChains, db)
+	err = telegram.MsgTelegramGovdao(msg, chainID, Config.TokenTelegramGovdao, Config.DefaultChain, EnabledChains, db)
 	if err != nil {
 		log.Printf("error send govdao telegram  %s", err)
 	}
@@ -1198,38 +1167,19 @@ func SendReportGovdao(chainID string, id int, title, urlgnoweb, urltx, typew str
 // chain: those set to chainID, and those with no chain (every chain).
 func SendInfoGovdao(chainID string, msg string, db *gorm.DB) error {
 	msg = fmt.Sprintf("[%s] %s", chainID, msg)
-	type Webhook struct {
-		UserID        string
-		URL           string
-		Type          string
-		LastCheckedID int
+	targets, err := chainGovDAOWebhooks(db, chainID)
+	if err != nil {
+		return err
 	}
-
-	var webhooks []Webhook
-	if err := db.Model(&database.WebhookGovDAO{}).
-		Where("chain_id = ? OR chain_id IS NULL", chainID).
-		Find(&webhooks).Error; err != nil {
-		return fmt.Errorf("failed to fetch webhooks: %w", err)
-	}
-	for _, wh := range webhooks {
+	errs := FanOut(db, "GovDAO notice", targets, func(wh WebhookTarget) error {
 		switch wh.Type {
 		case "discord":
-			sendErr := SendDiscordAlert(msg, wh.URL)
-			if sendErr != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, sendErr)
-				continue
-			}
-
+			return SendDiscordAlert(msg, wh.URL)
 		case "slack":
-			sendErr := SendSlackAlert(msg, wh.URL)
-			if sendErr != nil {
-				log.Printf("❌ Failed to send alert to %s (%s): %v", RedactWebhookURL(wh.URL), wh.Type, sendErr)
-				continue
-			}
-
+			return SendSlackAlert(msg, wh.URL)
 		}
-		// database.InsertAlertlog(db, wh.addr, "moniker", level, wh.URL, 0, 0, true, msg, time.Now())
-
-	}
+		return nil
+	})
+	logFanOutFailures("alert", targets, errs)
 	return nil
 }
