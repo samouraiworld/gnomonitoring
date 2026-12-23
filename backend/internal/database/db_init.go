@@ -507,7 +507,7 @@ func InitDB(dsn string) (*gorm.DB, error) {
 	dsn = ensureUTCTimeZone(dsn)
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		// Not logger.Default: it logs failed statements with their values.
-		Logger: newGormLogger(),
+		Logger: NewGormLogger(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("DB opening error: %w", err)

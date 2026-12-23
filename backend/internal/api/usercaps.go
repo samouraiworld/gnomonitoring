@@ -196,12 +196,18 @@ var startPrunerOnce sync.Once
 func startWalletCreateEventPruner(db *gorm.DB) {
 	startPrunerOnce.Do(func() {
 		go func() {
-			ticker := time.NewTicker(walletEventPruneInterval)
-			defer ticker.Stop()
-			for range ticker.C {
+			prune := func() {
 				if _, err := pruneWalletCreateEvents(db); err != nil {
 					log.Printf("[usercaps] pruning wallet create events: %s", database.ErrorSummary(err))
 				}
+			}
+			// Once at start too: a process restarted more often than the
+			// interval would otherwise never prune.
+			prune()
+			ticker := time.NewTicker(walletEventPruneInterval)
+			defer ticker.Stop()
+			for range ticker.C {
+				prune()
 			}
 		}()
 	})

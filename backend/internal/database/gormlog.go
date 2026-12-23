@@ -23,9 +23,9 @@ type gormLogger struct {
 
 var _ gorm.ParamsFilter = (*gormLogger)(nil)
 
-// newGormLogger logs failed statements only, like logger.Default at
-// logger.Error.
-func newGormLogger() logger.Interface {
+// NewGormLogger logs failed statements only, like logger.Default at
+// logger.Error, without their values.
+func NewGormLogger() logger.Interface {
 	return &gormLogger{level: logger.Error, slow: 200 * time.Millisecond}
 }
 

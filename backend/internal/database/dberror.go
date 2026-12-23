@@ -2,6 +2,8 @@ package database
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net"
@@ -15,7 +17,7 @@ var knownErrors = []error{
 	context.DeadlineExceeded, context.Canceled,
 	gorm.ErrRecordNotFound, gorm.ErrInvalidTransaction, gorm.ErrInvalidDB,
 	gorm.ErrDuplicatedKey, gorm.ErrForeignKeyViolated, gorm.ErrCheckConstraintViolated,
-	net.ErrClosed,
+	net.ErrClosed, sql.ErrNoRows, sql.ErrTxDone, sql.ErrConnDone, driver.ErrBadConn,
 }
 
 // ErrorSummary describes a database error for a log line without quoting
