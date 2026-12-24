@@ -156,3 +156,9 @@ func TestAdminGetWebhooks_EmptyIsArray(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.JSONEq(t, `[]`, w.Body.String())
 }
+
+// IsEstablishedUser looks contacts up by user under the global quota lock.
+func TestAlertContacts_IndexedByUser(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	assert.True(t, db.Migrator().HasIndex(&database.AlertContact{}, "idx_alert_contacts_user"))
+}

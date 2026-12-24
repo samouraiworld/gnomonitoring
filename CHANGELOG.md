@@ -14,7 +14,8 @@ Entries are ordered newest-first within each section.
   are for addresses that own an alert contact or an enabled webhook more than
   7 days old. Any other address gets `429 {"error":"global_quota_reached"}`
   from 150 creates on, so a burst of new wallets no longer uses up the hourly
-  quota of established users. Wallets prepared a week ahead still can. The
+  quota of established users. Wallets prepared a week ahead still can. New
+  index `idx_alert_contacts_user`, created at startup. The
   per-address limit (20) and `clerk_user_id` mode are unchanged.
 - **Database error text kept from clients** — the user, webhook, alert
   contact, report hour and public metrics routes answer a fixed
