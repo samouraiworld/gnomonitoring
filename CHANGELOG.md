@@ -9,6 +9,40 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Bounded webhook fan-out** — every outbound fan-out (validator alerts,
+  RESOLVED, latency and chain notices, GovDAO proposals and notices, user
+  reports, daily reports) sends in parallel, at most 16 sends at once for the
+  whole process, instead of one after the other; a webhook still waiting 60
+  seconds after its fan-out started is skipped and logged, counted in the new
+  `gnoland_webhook_sends_unsent_total`, and not retried. A slow or dead webhook
+  no longer holds an alert loop for its full HTTP timeout per event. Callers
+  still wait for the fan-out, so alert order is unchanged. Both
+  `user_identity` modes. The webhook client no longer follows redirects (a
+  3xx is a failed send), and a panic in one send fails that webhook only.
+- **Failing webhooks disabled** — new columns `consecutive_failures`,
+  `last_failure_at`, `last_status` and `disabled_at` on `webhook_validators`
+  and `webhook_gov_daos` (added at startup; existing rows start enabled). A
+  webhook whose answer proves it is gone 3 times in a row (Discord error code
+  10015 "Unknown Webhook" or 50027 "Invalid Webhook Token"; Slack
+  `no_service`, `no_team`, `team_disabled`, `invalid_token`,
+  `channel_not_found`, `channel_is_archived`) is disabled and skipped by every
+  fan-out (`gnoland_webhooks_auto_disabled_total`); a success resets the
+  count. Failures without that proof (a bare 401/403/404 such as a block of
+  the server's IP, 5xx, 429, timeouts, DNS failures, dial guard refusals)
+  never count, so an outage cannot disable every webhook. A result for a URL
+  the owner has since changed is ignored. The webhook list
+  routes (user and admin) return the four fields; any `PUT` of the webhook
+  re-enables it. Both `user_identity` modes: a behaviour change for
+  `clerk_user_id` users too.
+- **GovDAO proposals sent to their chain only** — a new proposal was posted to
+  every GovDAO webhook of every chain; it now goes to the webhooks set to its
+  chain and those with no chain, like the other GovDAO notices.
+- **Lower wallet caps and a global wallet webhook ceiling** — with
+  `user_identity: gno_address`, an address may own 10 webhooks (was 50) and
+  30 alert contacts (was 100), and all wallet addresses together 2,000
+  webhooks: past that, webhook creates answer
+  `409 {"error":"global_cap_reached"}` (logged at most once a minute; new
+  gauge `gnoland_wallet_webhooks`). `clerk_user_id` mode is unchanged.
 - **Webhook tokens kept out of the logs** — a failed Discord or Slack send
   logs the webhook URL redacted (`.../webhooks/<id>/<redacted>`,
   `.../services/<team>/<bot>/<redacted>`, other URLs as their host only),

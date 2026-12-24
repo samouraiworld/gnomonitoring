@@ -122,7 +122,7 @@ func UpdateLastCheckedID(url string, newID int, db *gorm.DB) error {
 func ListWebhooks(db *gorm.DB, userID string, chainID ...string) ([]WebhookGovDAO, error) {
 	var list []WebhookGovDAO
 	q := db.
-		Select("id, description, user_id, url, type, last_checked_id, chain_id").
+		Select("id, description, user_id, url, type, last_checked_id, chain_id, "+deliveryStateColumns).
 		Where("user_id = ?", userID)
 
 	if len(chainID) > 0 && chainID[0] != "" {
@@ -192,7 +192,7 @@ func DeleteMonitoringWebhook(id int, userID string, db *gorm.DB) error {
 
 func ListMonitoringWebhooks(db *gorm.DB, userID string, chainID ...string) ([]WebhookValidator, error) {
 	var result []WebhookValidator
-	q := db.Select("id, description, user_id, url, type, chain_id").
+	q := db.Select("id, description, user_id, url, type, chain_id, "+deliveryStateColumns).
 		Where("user_id = ?", userID)
 	if len(chainID) > 0 && chainID[0] != "" {
 		q = q.Where("chain_id = ? OR chain_id IS NULL", chainID[0])
@@ -203,14 +203,22 @@ func ListMonitoringWebhooks(db *gorm.DB, userID string, chainID ...string) ([]We
 
 // =============================== gnovalidator y Govdao ======================================
 
+// deliveryStateColumns are the WebhookDeliveryState columns the list routes
+// return to the owner.
+const deliveryStateColumns = "consecutive_failures, last_failure_at, last_status, disabled_at"
+
 // UpdateMonitoringWebhook updates the fields of a GovDAO or validator webhook row.
 // chainID is optional (nil means do not update the chain_id column). tablename must
-// be either "webhook_gov_daos" or "webhook_validators".
+// be either "webhook_gov_daos" or "webhook_validators". Every update also
+// re-enables the webhook and resets its failure count: editing a webhook is how
+// its owner brings back one the fan-outs disabled (see WebhookDeliveryState).
 func UpdateMonitoringWebhook(db *gorm.DB, id int, userID, description, newURL, newType string, chainID *string, tablename string) error {
 	updates := map[string]interface{}{
-		"url":         newURL,
-		"description": description,
-		"type":        newType,
+		"url":                  newURL,
+		"description":          description,
+		"type":                 newType,
+		"consecutive_failures": 0,
+		"disabled_at":          nil,
 	}
 	if chainID != nil {
 		updates["chain_id"] = chainID
@@ -289,6 +297,26 @@ func CountUserWebhooks(db *gorm.DB, userID string) (int64, error) {
 	for _, model := range []any{&WebhookGovDAO{}, &WebhookValidator{}} {
 		var n int64
 		if err := db.Model(model).Where("user_id = ?", userID).Count(&n).Error; err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// walletAddressPattern matches a canonical gno address (bech32, prefix g,
+// 20-byte payload: 38 data and checksum characters), the only user id of
+// user_identity gno_address. Clerk ids (user_...) and Keycloak subjects
+// (UUIDs) never match it.
+const walletAddressPattern = `^g1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}$`
+
+// CountWalletWebhooks returns how many GovDAO and validator webhooks wallet
+// addresses own, all together.
+func CountWalletWebhooks(db *gorm.DB) (int64, error) {
+	var total int64
+	for _, model := range []any{&WebhookGovDAO{}, &WebhookValidator{}} {
+		var n int64
+		if err := db.Model(model).Where("user_id ~ ?", walletAddressPattern).Count(&n).Error; err != nil {
 			return 0, err
 		}
 		total += n

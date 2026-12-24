@@ -92,6 +92,7 @@ type WebhookGovDAO struct {
 	Type          string    `gorm:"column:type;not null;check:type IN ('discord','slack')" `
 	LastCheckedID int       `gorm:"column:last_checked_id;not null;default:-1" `
 	ChainID       *string   `gorm:"column:chain_id;default:null" json:"chain_id"`
+	WebhookDeliveryState
 }
 type WebhookValidator struct {
 	ID          int       `gorm:"primaryKey;autoIncrement;column:id"`
@@ -101,7 +102,22 @@ type WebhookValidator struct {
 	URL         string    `gorm:"column:url;not null" `
 	Type        string    `gorm:"column:type;not null;check:type IN ('discord','slack')" `
 	ChainID     *string   `gorm:"column:chain_id;default:null" json:"chain_id"`
+	WebhookDeliveryState
 }
+
+// WebhookDeliveryState is the delivery health of a webhook row, shown to its
+// owner. A permanent failure (the webhook is gone or refused) adds one to
+// ConsecutiveFailures, a success resets it; at the threshold DisabledAt is
+// set and the fan-outs skip the row until its owner edits it (PUT). A
+// transient failure only updates LastFailureAt and LastStatus. LastStatus is
+// the HTTP status the last failed send got, nil when it got no answer.
+type WebhookDeliveryState struct {
+	ConsecutiveFailures int        `gorm:"column:consecutive_failures;not null;default:0" json:"consecutive_failures"`
+	LastFailureAt       *time.Time `gorm:"column:last_failure_at" json:"last_failure_at"`
+	LastStatus          *int       `gorm:"column:last_status" json:"last_status"`
+	DisabledAt          *time.Time `gorm:"column:disabled_at" json:"disabled_at"`
+}
+
 // WalletCreateEvent records one row created on a user route with
 // user_identity gno_address (a webhook or an alert contact). The table is
 // append-only apart from pruning events older than the quota window, so

@@ -90,7 +90,8 @@ keycloak_audience: "gnomonitoring-api"
 #   Requires auth_provider: keycloak and keycloak_clerk_fallback: false, and
 #   the realm prerequisites in docs/authentication.md (gno_address written
 #   only by the Adena identity provider mapper). Per-IP and per-address rate
-#   limits and caps (50 webhooks, 100 alert contacts) apply.
+#   limits and caps (10 webhooks, 30 alert contacts per address, 2,000
+#   wallet webhooks in all) apply.
 # Read at startup only. Rollback: set it back to "clerk_user_id" and restart.
 user_identity: "clerk_user_id"
 
