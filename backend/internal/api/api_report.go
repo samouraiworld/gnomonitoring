@@ -72,14 +72,14 @@ func GetValidatorReportHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 	// normal per-addr departure filter.
 	ctx, err := database.LoadValidatorReportContext(db, chainID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "load validator report context", err)
 		return
 	}
 
 	// Global (period-independent) recency signal: most recent alert per addr.
 	lastAlertByAddr, err := database.GetLastAlertTimes(db, chainID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "get last alert times", err)
 		return
 	}
 	now := time.Now().UTC()
@@ -91,7 +91,7 @@ func GetValidatorReportHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 	for _, period := range reportPeriods {
 		entries, err := database.BuildChainValidatorReport(db, ctx, chainID, period, addrFilter)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeDBError(w, "build validator report", err)
 			return
 		}
 		for _, e := range entries {

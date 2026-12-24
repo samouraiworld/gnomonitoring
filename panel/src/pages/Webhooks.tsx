@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { api } from '../lib/api'
 import { useToast } from '../hooks/useToast'
 import { ConfirmModal } from '../components/ConfirmModal'
-import { truncateAddr, copyToClipboard } from '../lib/format'
+import { truncateAddr } from '../lib/format'
 import type { WebhookAdmin, ApiStatus } from '../types/api'
 
 export default function Webhooks() {
@@ -45,7 +45,7 @@ export default function Webhooks() {
     <>
       <div className="page-header">
         <h1 className="page-title">Webhook Management</h1>
-        <p className="page-subtitle">{webhooks.length} total webhooks</p>
+        <p className="page-subtitle">{webhooks.length} total webhooks, {webhooks.filter(w => w.disabled_at).length} disabled</p>
       </div>
 
       <div className="tabs">
@@ -56,20 +56,24 @@ export default function Webhooks() {
       {loading ? <div className="card"><div className="skeleton" style={{ height: 200 }} /></div> : (
         <div className="table-container">
           <table>
-            <thead><tr><th>ID</th><th>User</th><th>URL</th><th>Type</th><th>Chain</th><th>Actions</th></tr></thead>
+            <thead><tr><th>ID</th><th>User</th><th>URL</th><th>Type</th><th>Chain</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody>
               {filtered.length === 0 ? (
-                <tr><td colSpan={6}><div className="empty-state"><div className="empty-state-title">No {tab} webhooks</div></div></td></tr>
+                <tr><td colSpan={7}><div className="empty-state"><div className="empty-state-title">No {tab} webhooks</div></div></td></tr>
               ) : filtered.map(w => (
                 <tr key={`${w.kind}-${w.id}`}>
                   <td className="mono">{w.id}</td>
                   <td className="mono" style={{ fontSize: 11 }}>{truncateAddr(w.user_id, 8)}</td>
                   <td>
                     <span className="mono truncate" style={{ maxWidth: 200, display: 'inline-block' }}>{w.url}</span>
-                    <button className="copy-btn" onClick={() => { copyToClipboard(w.url); toast.success('Copied') }}>📋</button>
                   </td>
                   <td><span className="badge badge-info">{w.type}</span></td>
                   <td className="mono">{w.chain_id || '—'}</td>
+                  <td>
+                    {w.disabled_at
+                      ? <span className="badge badge-critical" title={`Disabled ${new Date(w.disabled_at).toLocaleString()} after repeated failures${w.last_status ? ` (last HTTP status ${w.last_status})` : ''}. The owner re-enables it by editing it.`}>Disabled</span>
+                      : <span className="badge badge-ok">Active</span>}
+                  </td>
                   <td>
                     <div className="flex-gap">
                       {w.kind === 'govdao' && <button className="btn btn-ghost btn-sm" onClick={() => setResetId(w.id)}>Reset</button>}

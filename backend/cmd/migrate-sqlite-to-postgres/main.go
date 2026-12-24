@@ -13,7 +13,6 @@ import (
 	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 const copyBatchSize = 10_000
@@ -28,7 +27,9 @@ func main() {
 		log.Fatal("missing -postgres flag, e.g. -postgres \"host=localhost port=5432 user=gnomonitoring password=... dbname=gnomonitoring sslmode=disable\"")
 	}
 
-	gormCfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Error)}
+	// Not logger.Default: it prints failed statements with their values, and
+	// the copied rows hold webhook URLs and emails.
+	gormCfg := &gorm.Config{Logger: database.NewGormLogger()}
 
 	log.Printf("opening SQLite source: %s", *sqlitePath)
 	src, err := gorm.Open(sqlite.Open(*sqlitePath), gormCfg)
