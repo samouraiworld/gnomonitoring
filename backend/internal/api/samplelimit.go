@@ -63,6 +63,14 @@ func (s *sampleLimiter) allow(userID string) bool {
 	return s.global.AllowN(now, 1)
 }
 
+// available reports whether allow(userID) would succeed now, without taking
+// a token: a cheap check before work that only a sample needs.
+func (s *sampleLimiter) available(userID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.global.TokensAt(s.now()) >= 1 && s.perUser.hasToken(userID)
+}
+
 var (
 	// govdaoSamples is the process-wide sample budget.
 	govdaoSamples = newSampleLimiter(time.Now)
@@ -72,18 +80,28 @@ var (
 
 // sendGovdaoSampleBestEffort posts the latest proposal of chainID to a newly
 // created GovDAO webhook, when the sample budget allows it. The webhook
-// exists already, so a skipped or failed sample is only logged.
+// exists already, so a skipped or failed sample is only logged. The budget is
+// checked before the proposal lookup, so creates over the budget cost no
+// query, and a token is only taken once the lookup succeeded.
 func sendGovdaoSampleBestEffort(db *gorm.DB, userID, chainID, typ, url string) {
+	if !govdaoSamples.available(userID) {
+		logSampleSkipped(typ, chainID)
+		return
+	}
 	last, err := database.GetLastGovDaoInfoByChain(db, chainID)
 	if err != nil {
-		log.Printf("[govdao] sample for %s: %v", chainID, err)
+		log.Printf("[govdao] sample for %s: %s", chainID, database.ErrorSummary(err))
 		return
 	}
 	if !govdaoSamples.allow(userID) {
-		log.Printf("[govdao] sample to a new %s webhook on %s skipped: sample budget exhausted", typ, chainID)
+		logSampleSkipped(typ, chainID)
 		return
 	}
 	if err := sendGovdaoSample(chainID, last.Id, last.Title, last.Url, last.Tx, typ, url); err != nil {
 		log.Printf("❌ SendReportGovdao: %v", err)
 	}
+}
+
+func logSampleSkipped(typ, chainID string) {
+	log.Printf("[govdao] sample to a new %s webhook on %s skipped: sample budget exhausted", typ, chainID)
 }

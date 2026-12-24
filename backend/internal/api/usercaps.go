@@ -72,6 +72,8 @@ const (
 	// walletEventPruneInterval is how often wallet create events older than
 	// walletCreateWindow are deleted, also when no create happens.
 	walletEventPruneInterval = 10 * time.Minute
+	// walletEventPruneBatch is the most events one prune statement deletes.
+	walletEventPruneBatch = 1000
 	// quotaLogInterval spaces the log lines of global quota refusals.
 	quotaLogInterval = time.Minute
 	// pgLockNotAvailable is the SQLSTATE of a lock_timeout expiry.
@@ -100,7 +102,7 @@ func capReached(w http.ResponseWriter, db *gorm.DB, userID string, c userCap) bo
 	n, err := c.count(db, userID)
 	if err != nil {
 		// The driver error may name tables or values: log it, never send it.
-		log.Printf("[usercaps] counting %s: %v", c.what, err)
+		log.Printf("[usercaps] counting %s: %s", c.what, database.ErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return true
 	}
@@ -114,8 +116,8 @@ func capReached(w http.ResponseWriter, db *gorm.DB, userID string, c userCap) bo
 // insertWithinCap runs insert. With user_identity gno_address it first takes
 // a transaction-scoped lock for userID, counts again and returns
 // errCapReached at the cap, so concurrent creates of one address cannot pass
-// it together. It then takes the global quota lock, prunes events older than
-// walletCreateWindow and returns errGlobalQuotaReached or
+// it together. It then takes the global quota lock, counts the events of the
+// last walletCreateWindow and returns errGlobalQuotaReached or
 // errAddressQuotaReached at the create quota; otherwise it records the create
 // and runs insert, all in one transaction. Locks are always taken in this
 // order (address, then global), so they cannot deadlock; waiting longer than
@@ -144,12 +146,11 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, globalQuotaLockClass).Error; err != nil {
 			return fmt.Errorf("lock global quota: %w", err)
 		}
-		now := time.Now()
-		since := now.Add(-walletCreateWindow)
-		if err := database.PruneWalletCreateEvents(tx, since); err != nil {
-			return err
-		}
-		total, mine, err := database.CountWalletCreateEvents(tx, since, userID)
+		// Times come from PostgreSQL, so instances with skewed clocks share
+		// one window. Old events are pruned by startWalletCreateEventPruner,
+		// not here, to keep this locked section short; the count only looks
+		// at the window.
+		total, mine, err := database.CountWalletCreateEvents(tx, walletCreateWindow, userID)
 		if err != nil {
 			return err
 		}
@@ -160,7 +161,7 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		if mine >= maxWalletCreatesPerAddressWindow {
 			return errAddressQuotaReached
 		}
-		if err := database.InsertWalletCreateEvent(tx, userID, now); err != nil {
+		if err := database.InsertWalletCreateEvent(tx, userID); err != nil {
 			return err
 		}
 		return insert(tx)
@@ -189,27 +190,49 @@ func logGlobalQuotaReached() {
 
 var startPrunerOnce sync.Once
 
-// startWalletCreateEventPruner deletes wallet create events older than
-// walletCreateWindow every walletEventPruneInterval, for the lifetime of the
-// process, so they do not outlive the window when creates stop.
+// startWalletCreateEventPruner prunes wallet create events every
+// walletEventPruneInterval, for the lifetime of the process, so they do not
+// outlive the window by more than that interval.
 func startWalletCreateEventPruner(db *gorm.DB) {
 	startPrunerOnce.Do(func() {
 		go func() {
+			prune := func() {
+				if _, err := pruneWalletCreateEvents(db); err != nil {
+					log.Printf("[usercaps] pruning wallet create events: %s", database.ErrorSummary(err))
+				}
+			}
+			// Once at start too: a process restarted more often than the
+			// interval would otherwise never prune.
+			prune()
 			ticker := time.NewTicker(walletEventPruneInterval)
 			defer ticker.Stop()
 			for range ticker.C {
-				if err := database.PruneWalletCreateEvents(db, time.Now().Add(-walletCreateWindow)); err != nil {
-					log.Printf("[usercaps] pruning wallet create events: %v", err)
-				}
+				prune()
 			}
 		}()
 	})
 }
 
+// pruneWalletCreateEvents deletes every wallet create event older than
+// walletCreateWindow, walletEventPruneBatch rows at a time so no statement
+// holds many row locks, and returns how many it deleted. It takes no lock of
+// its own: two instances pruning together skip each other's rows.
+func pruneWalletCreateEvents(db *gorm.DB) (int64, error) {
+	var total int64
+	for {
+		n, err := database.PruneWalletCreateEvents(db, walletCreateWindow, walletEventPruneBatch)
+		total += n
+		if err != nil || n < walletEventPruneBatch {
+			return total, err
+		}
+	}
+}
+
 // writeInsertWithinCapError answers the refusals of insertWithinCap (409 at
 // the address cap, 429 at the create quota) and returns true. For any other
-// error it logs it and answers a fixed 500, since driver errors may name
-// tables or values; with no error it writes nothing and returns false.
+// error it logs a summary of it (database.ErrorSummary: a driver error's text can
+// quote row values, such as a webhook URL and its token) and answers a fixed
+// 500; with no error it writes nothing and returns false.
 func writeInsertWithinCapError(w http.ResponseWriter, err error, c userCap) bool {
 	switch {
 	case err == nil:
@@ -223,7 +246,7 @@ func writeInsertWithinCapError(w http.ResponseWriter, err error, c userCap) bool
 	case errors.Is(err, errQuotaBusy):
 		writeQuota429(w, "quota_busy", quotaBusyRetryAfter)
 	default:
-		log.Printf("[usercaps] creating %s: %v", c.what, err)
+		log.Printf("[usercaps] creating %s: %s", c.what, database.ErrorSummary(err))
 		http.Error(w, "Database error", http.StatusInternalServerError)
 	}
 	return true

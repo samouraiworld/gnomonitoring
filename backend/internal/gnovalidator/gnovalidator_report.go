@@ -164,12 +164,12 @@ func dispatchDailyReportToWebhooks(db *gorm.DB, userID, chainID string, data Dai
 		case "discord":
 			embed := RenderDailyReportDiscordEmbed(data)
 			if err := sendDiscordEmbed(embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send daily report embed to %s: %v", wh.URL, err)
+				log.Printf("❌ Failed to send daily report embed to %s: %v", internal.RedactWebhookURL(wh.URL), err)
 			}
 		case "slack":
 			blocks := RenderDailyReportSlackBlocks(data)
 			if err := sendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send daily report blocks to %s: %v", wh.URL, err)
+				log.Printf("❌ Failed to send daily report blocks to %s: %v", internal.RedactWebhookURL(wh.URL), err)
 			}
 		default:
 			log.Printf("⚠️ Unknown webhook type for user %s: %s", userID, wh.Type)

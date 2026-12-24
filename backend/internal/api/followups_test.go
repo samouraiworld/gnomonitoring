@@ -118,13 +118,13 @@ func TestCreateWebhookHandler_SampleBudget(t *testing.T) {
 	assert.Equal(t, int64(samplePerUserBurst+2), n)
 }
 
-// fillCreateEvents records n wallet create events at at, spread over
+// fillCreateEvents records n wallet create events now, spread over
 // addresses that each stay below the per-address window share.
-func fillCreateEvents(t *testing.T, db *gorm.DB, n int, at time.Time) {
+func fillCreateEvents(t *testing.T, db *gorm.DB, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
 		addr := gnoAddress(t, byte(0x30+i/(maxWalletCreatesPerAddressWindow-1)))
-		require.NoError(t, database.InsertWalletCreateEvent(db, addr, at))
+		require.NoError(t, database.InsertWalletCreateEvent(db, addr))
 	}
 }
 
@@ -151,12 +151,12 @@ var (
 // Wallet mode: once all addresses together made maxWalletCreatesPerWindow
 // creates in the window, every create route answers 429
 // global_quota_reached, and the GovDAO route sends no sample. Events older
-// than the window no longer count and are pruned.
+// than the window no longer count, and the pruner deletes them.
 func TestWalletMode_GlobalQuota(t *testing.T) {
 	realm, mux, db := walletModeMux(t)
 	withChains(t, map[string]*internal.ChainConfig{"test12": {Enabled: true}})
 	sent := stubSamples(t, &fakeClock{t: time.Unix(1_700_000_000, 0)})
-	fillCreateEvents(t, db, maxWalletCreatesPerWindow, time.Now())
+	fillCreateEvents(t, db, maxWalletCreatesPerWindow)
 
 	token := "Bearer " + walletToken(t, realm, gnoAddress(t, 0x99), nil)
 	cases := []struct {
@@ -178,11 +178,23 @@ func TestWalletMode_GlobalQuota(t *testing.T) {
 	assert.Empty(t, *sent, "no sample for a refused create")
 	assert.Equal(t, int64(maxWalletCreatesPerWindow), countEvents(t, db), "a refused create records nothing")
 
-	require.NoError(t, db.Exec("UPDATE wallet_create_events SET created_at = ?", time.Now().Add(-walletCreateWindow-time.Minute)).Error)
+	ageCreateEvents(t, db, walletCreateWindow+time.Minute)
 	w := serve(mux, http.MethodPost, "/webhooks/govdao", token, quotaWebhookBody)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Equal(t, []string{"https://discord.com/api/webhooks/9/q"}, *sent)
-	assert.Equal(t, int64(1), countEvents(t, db), "old events pruned, the new create recorded")
+	assert.Equal(t, int64(maxWalletCreatesPerWindow+1), countEvents(t, db), "the create is recorded; old events wait for the pruner")
+
+	pruned, err := pruneWalletCreateEvents(db)
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxWalletCreatesPerWindow), pruned)
+	assert.Equal(t, int64(1), countEvents(t, db), "only the new create is left")
+}
+
+// ageCreateEvents moves every wallet create event back by d, by PostgreSQL
+// time.
+func ageCreateEvents(t *testing.T, db *gorm.DB, d time.Duration) {
+	t.Helper()
+	require.NoError(t, db.Exec("UPDATE wallet_create_events SET created_at = created_at - make_interval(secs => ?)", d.Seconds()).Error)
 }
 
 // One address gets at most maxWalletCreatesPerAddressWindow creates per
@@ -196,7 +208,7 @@ func TestWalletMode_AddressQuotaSurvivesDelete(t *testing.T) {
 	// The earlier creates of this window, then one more through the API;
 	// the per-address request rate limit forbids sending them all in a row.
 	for i := 0; i < maxWalletCreatesPerAddressWindow-1; i++ {
-		require.NoError(t, database.InsertWalletCreateEvent(db, addr, time.Now()))
+		require.NoError(t, database.InsertWalletCreateEvent(db, addr))
 	}
 	w := serve(mux, http.MethodPost, "/alert-contacts", token, quotaContactBody)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
@@ -235,7 +247,7 @@ func TestWalletMode_QuotaLockTimeout(t *testing.T) {
 // clerk_user_id mode records no event and has no create quota.
 func TestCreateQuota_ClerkModeUnlimited(t *testing.T) {
 	db := testoutils.NewTestDB(t)
-	fillCreateEvents(t, db, maxWalletCreatesPerWindow, time.Now())
+	fillCreateEvents(t, db, maxWalletCreatesPerWindow)
 	require.False(t, walletIdentityMode.Load())
 	require.NoError(t, insertWithinCap(db, "user_2abc", webhookCap, func(tx *gorm.DB) error {
 		return database.InsertMonitoringWebhook("user_2abc", "https://discord.com/api/webhooks/x/y", "d", "discord", "test12", tx)

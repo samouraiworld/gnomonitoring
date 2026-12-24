@@ -301,7 +301,9 @@ contacts (`409` beyond; count and insert run under a per-address lock).
 Creates are also counted, in the append-only table `wallet_create_events`
 (one row per webhook or alert contact created; deleting the row does not give
 the create back, nor does deleting the account; events older than one hour are
-deleted on the next create and every 10 minutes).
+deleted every 10 minutes, in batches of 1,000, and two instances pruning at
+once skip each other's rows). Event times and the one-hour window use
+PostgreSQL's clock, so several backend instances share one window.
 Within one hour, all addresses together may make at most 200 creates and one
 address at most 20; past that the create routes answer
 `429 {"error":"global_quota_reached"}` or `429 {"error":"address_quota_reached"}`
@@ -324,9 +326,21 @@ In every `user_identity` mode, a new GovDAO webhook receives a sample of the
 latest proposal only once it is stored, and only within a sample budget: 3 in a
 row per user, then one per 10 minutes, and 20 in a row for all users together,
 then one per 30 seconds. Past the budget the webhook is still created (`201`)
-and the sample is skipped and logged. The budget is kept in memory per
+and the sample is skipped and logged. The budget is checked before the
+proposal lookup (a create past it costs no query), and a token is taken only
+once the lookup succeeded. The budget is kept in memory per
 process: with several backend instances, each has its own. This keeps create/delete loops from making
 the server post to Discord or Slack once per request.
+
+A webhook URL carries its secret token, so logs never show it whole: send
+failures log it redacted (`https://discord.com/api/webhooks/<id>/<redacted>`,
+`https://hooks.slack.com/services/<team>/<bot>/<redacted>`, any other URL as
+its host only; a transport error keeps its cause only when it is a network
+error or a timeout). The webhook create and update routes log a database
+error by its SQLSTATE, constraint and table only, never its text (a PostgreSQL
+error detail can quote the URL), and answer a fixed `Database error`. GORM's
+own log of a failed statement shows the SQL with its placeholders, not the
+bound values, and the same error summary.
 
 Startup and `-check-config` refuse:
 
