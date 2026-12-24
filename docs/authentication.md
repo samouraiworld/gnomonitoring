@@ -322,12 +322,14 @@ for either lock gets `429 {"error":"quota_busy"}` with `Retry-After: 5`. The
 quota bounds what one person with many free wallets can add, and with it how
 fast outbound alert work can grow; the per-address share keeps one wallet from
 using it up alone. The last 50 of the 200 creates are reserved for established
-addresses: a `users` row more than 7 days old, and at least one alert contact
-or enabled webhook. Any other address gets `global_quota_reached` once 150
-creates were made in the hour, so new wallets together (8 suffice to use up the
-150) block other new wallets, not the users who were there before. Wallets
-registered a week ahead can still use up the reserved part too: the quota
-trades that for bounded growth. A refusal at the open part or at the whole
+addresses: those owning an alert contact or enabled webhook that is itself more
+than 7 days old (the age of the account does not count, since `POST /users` is
+free). Any other address, one whose webhooks are all disabled included, gets
+`global_quota_reached` once 150 creates were made in the hour, so a burst of
+new wallets (8 suffice to use up the 150) does not use up the hourly quota of
+established users. This raises the cost of a lockout, it does not rule it out:
+wallets that each spent a create a week ahead can use up the reserved part too,
+and the 2,000 webhook ceiling above applies to every address. A refusal at the open part or at the whole
 quota is logged (each at most once a minute) so an operator sees it. The quota counts creates only: changing an existing webhook's URL
 (`PUT`) is limited by the request rate limit alone.
 `POST /users` and `PUT /users` ignore `email` and `name`: a wallet user's row
