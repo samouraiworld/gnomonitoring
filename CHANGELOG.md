@@ -9,6 +9,31 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Part of the wallet create quota reserved for established addresses** —
+  with `user_identity: gno_address`, the last 50 of the 200 creates per hour
+  are for addresses that own an alert contact or an enabled webhook more than
+  7 days old. Any other address gets `429 {"error":"global_quota_reached"}`
+  from 150 creates on, so a burst of new wallets no longer uses up the hourly
+  quota of established users. Wallets prepared a week ahead still can. New
+  index `idx_alert_contacts_user`, created at startup. The
+  per-address limit (20) and `clerk_user_id` mode are unchanged.
+- **Database error text kept from clients** — the user, webhook, alert
+  contact, report hour and public metrics routes answer a fixed
+  `Database error` (`500`) instead of the driver's text, which names tables
+  and can quote row values such as an email; the log gets the SQLSTATE,
+  constraint and table. Other `/admin` routes still return the text to the
+  admin. Both `user_identity` modes.
+- **Webhook and bot tokens kept out of more places** — `GET /admin/webhooks`
+  returns webhook URLs redacted like the send log (the panel no longer offers
+  to copy them); a failed Telegram `getMe` call no longer logs the bot token;
+  the SQLite to PostgreSQL migration tool logs failed statements and copy
+  errors without row values.
+- **Fairer webhook delivery** — a fan-out starts its sends in a random order,
+  so one cut short at its 60-second deadline does not always skip the newest
+  webhooks. A successful send now resets the failure count also when another
+  fan-out raised it after this one loaded its webhooks. Results are applied in
+  the order they reach the database, which for sends at the same moment may
+  not be the order they ended. The panel shows disabled webhooks.
 - **Bounded webhook fan-out** — every outbound fan-out (validator alerts,
   RESOLVED, latency and chain notices, GovDAO proposals and notices, user
   reports, daily reports) sends in parallel, at most 16 sends at once for the

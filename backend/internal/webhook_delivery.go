@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -166,21 +167,20 @@ func (e *webhookStatusError) permanent() bool {
 	return false
 }
 
-// WebhookTarget is one webhook row a fan-out sends to. ConsecutiveFailures
-// is the row's count when it was loaded: a success writes only when it is
-// not zero.
+// WebhookTarget is one webhook row a fan-out sends to.
 type WebhookTarget struct {
-	ID                  int
-	Kind                WebhookKind
-	UserID              string
-	URL                 string
-	Type                string
-	ConsecutiveFailures int
+	ID     int
+	Kind   WebhookKind
+	UserID string
+	URL    string
+	Type   string
 }
 
 // FanOut calls send for every target, in parallel but never more than
 // maxConcurrentWebhookSends sends at once in the process, and returns each
-// target's error in target order. A send starts only before fanOutDeadline;
+// target's error in target order. Sends start in a random order, so when the
+// deadline cuts a fan-out short it is not always the same (newest) webhooks
+// that miss it. A send starts only before fanOutDeadline;
 // the targets still waiting then get errFanOutDeadline, are counted in
 // WebhookSendsUnsent and logged once, and are not retried. FanOut waits for
 // every started send, so its callers keep their synchronous contract. When db
@@ -197,12 +197,14 @@ func FanOut(db *gorm.DB, what string, targets []WebhookTarget, send func(Webhook
 	slots := webhookSendSlots
 
 	var wg sync.WaitGroup
-	for i, t := range targets {
+	order := rand.Perm(len(targets))
+	for n, i := range order {
+		t := targets[i]
 		if !acquireSendSlot(ctx, slots) {
-			unsent := targets[i:]
-			for j := range unsent {
-				errs[i+j] = errFanOutDeadline
-				WebhookSendsUnsent.WithLabelValues(string(unsent[j].Kind)).Inc()
+			unsent := order[n:]
+			for _, j := range unsent {
+				errs[j] = errFanOutDeadline
+				WebhookSendsUnsent.WithLabelValues(string(targets[j].Kind)).Inc()
 			}
 			log.Printf("[webhook] %s: fan-out deadline %s reached, %d of %d webhooks not sent", what, fanOutDeadline, len(unsent), len(targets))
 			break
@@ -285,9 +287,9 @@ func recordWebhookDelivery(db *gorm.DB, t WebhookTarget, sendErr error) {
 	}
 	var res database.DeliveryResult
 	if sendErr == nil {
-		if t.ConsecutiveFailures == 0 {
-			return // nothing to reset: no write per successful send
-		}
+		// Always asked, whatever the count was when the row was loaded:
+		// another fan-out may have added a failure since. The UPDATE matches
+		// no row, and so writes nothing, when the count is already zero.
 		res.OK = true
 	} else {
 		res.Status, res.Permanent = classifyWebhookFailure(sendErr)
@@ -320,7 +322,7 @@ func LoadWebhookTargets(db *gorm.DB, kind WebhookKind, where string, args ...any
 	}
 	var targets []WebhookTarget
 	err := db.Model(model).
-		Select("id", "user_id", "url", "type", "consecutive_failures").
+		Select("id", "user_id", "url", "type").
 		Where("("+where+") AND disabled_at IS NULL", args...).
 		Order("id").
 		Find(&targets).Error

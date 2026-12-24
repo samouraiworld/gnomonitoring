@@ -126,6 +126,15 @@ func authUserIDFromContext(r *http.Request) (string, error) {
 	return claims.Subject, nil
 }
 
+// writeDBError answers a fixed 500 for a database error and logs op with a
+// summary of it (database.ErrorSummary). The error's own text never reaches
+// the client or the log: it names tables, and can quote row values such as an
+// email or a webhook URL and its token.
+func writeDBError(w http.ResponseWriter, op string, err error) {
+	log.Printf("[api] %s: %s", op, database.ErrorSummary(err))
+	http.Error(w, "Database error", http.StatusInternalServerError)
+}
+
 // ========== GOVDAO ==========
 
 func ListWebhooksHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
@@ -147,7 +156,7 @@ func ListWebhooksHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 
 	webhooks, err := database.ListWebhooks(db, userID, chainID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "list govdao webhooks", err)
 		return
 	}
 
@@ -248,7 +257,7 @@ func DeleteWebhookHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 
 	err = database.DeleteWebhook(id, userID, db)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "delete govdao webhook", err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -313,7 +322,7 @@ func ListMonitoringWebhooksHandler(w http.ResponseWriter, r *http.Request, db *g
 	}
 	webhooks, err := database.ListMonitoringWebhooks(db, userID, chainID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "list validator webhooks", err)
 		return
 	}
 
@@ -408,7 +417,7 @@ func DeleteMonitoringWebhookHandler(w http.ResponseWriter, r *http.Request, db *
 
 	err = database.DeleteMonitoringWebhook(id, userID, db)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "delete validator webhook", err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -482,7 +491,7 @@ func CreateUserhandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		Find(&exists).Error
 
 	if err != nil {
-		http.Error(w, "Database error: "+err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "check user exists", err)
 		return
 	}
 
@@ -500,7 +509,7 @@ func CreateUserhandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		err = database.InsertUser(userID, users.Email, users.Name, db)
 	}
 	if err != nil {
-		http.Error(w, "Insert error: "+err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "insert user", err)
 		return
 	}
 
@@ -522,7 +531,7 @@ func DeleteUserHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 
 	err = database.DeleteUser(userID, db)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to delete user: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "delete user", err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -542,7 +551,7 @@ func GetUserHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 
 	user, err := database.GetUserById(db, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get user: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get user", err)
 		return
 	}
 	if user == nil {
@@ -581,7 +590,7 @@ func UpdateUserHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 		// A wallet user has no email and no name here: whatever the body
 		// holds is ignored, and any left from before the cutover is erased.
 		if err := database.ClearUserProfile(db, userID); err != nil {
-			http.Error(w, "Failed to update user: "+err.Error(), http.StatusInternalServerError)
+			writeDBError(w, "update user", err)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -589,7 +598,7 @@ func UpdateUserHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 	err = database.UpdateUser(db, user.Name, user.Email, userID)
 	if err != nil {
-		http.Error(w, "Failed to update user: "+err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "update user", err)
 		return
 	}
 
@@ -624,7 +633,7 @@ func UpdateReportHourHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB
 
 	err = database.UpdateHeureReport(db, payload.Hour, payload.Minute, payload.Timezone, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to update report hour: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "update report hour", err)
 		return
 	}
 	if err := scheduler.Schedulerinstance.ReloadForUser(userID, db); err != nil {
@@ -646,7 +655,7 @@ func GetReportHourHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 	hr, err := database.GetHourReport(db, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get report hour: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get report hour", err)
 		return
 	}
 	json.NewEncoder(w).Encode(hr)
@@ -734,7 +743,7 @@ func GetAlertContactsHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB
 
 	contacts, err := database.ListAlertContacts(db, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to list alert contacts: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "list alert contacts", err)
 		return
 	}
 
@@ -784,7 +793,7 @@ func UpdateAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		if err := db.Model(&database.WebhookValidator{}).
 			Where("id = ? AND user_id = ?", data.IDwebhook, userID).
 			Count(&count).Error; err != nil {
-			http.Error(w, fmt.Sprintf("Failed to verify webhook: %v", err), http.StatusInternalServerError)
+			writeDBError(w, "verify webhook", err)
 			return
 		}
 		if count == 0 {
@@ -795,7 +804,7 @@ func UpdateAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 
 	existing, err := database.GetAlertContact(db, data.ID, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to load alert contact: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "load alert contact", err)
 		return
 	}
 	if existing == nil {
@@ -821,7 +830,7 @@ func UpdateAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 		return
 	}
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to update alert contact: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "update alert contact", err)
 		return
 	}
 
@@ -855,7 +864,7 @@ func DeleteAlertContactHandler(w http.ResponseWriter, r *http.Request, db *gorm.
 
 	err = database.DeleteAlertContact(db, id, userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to delete alert contact: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "delete alert contact", err)
 		return
 	}
 
@@ -910,7 +919,7 @@ func Getlastincident(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 
 	incident, err := database.GetAlertLogFiltered(db, chainID, period, q)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "list alert logs", err)
 		return
 	}
 	json.NewEncoder(w).Encode(incident)
@@ -991,12 +1000,12 @@ func Getarticipation(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 
 	aggregatedThrough, err := database.GetAggregatedThrough(db, chainID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get aggregation watermark: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get aggregation watermark", err)
 		return
 	}
 	part, err := database.GetCurrentPeriodParticipationRate(db, chainID, period, aggregatedThrough)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get participation rate: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get participation rate", err)
 		return
 	}
 
@@ -1023,12 +1032,12 @@ func GetUptime(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 	aggregatedThrough, err := database.GetAggregatedThrough(db, chainID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get aggregation watermark: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get aggregation watermark", err)
 		return
 	}
 	uptime, err := database.UptimeMetricsaddr(db, chainID, aggregatedThrough)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get Uptime metrics: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get Uptime metrics", err)
 		return
 	}
 	json.NewEncoder(w).Encode(uptime)
@@ -1055,12 +1064,12 @@ func GetOperationtime(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 	aggregatedThrough, err := database.GetAggregatedThrough(db, chainID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get aggregation watermark: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get aggregation watermark", err)
 		return
 	}
 	uptime, err := database.OperationTimeMetricsaddr(db, chainID, aggregatedThrough)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get Operation time  metrics: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get operation time metrics", err)
 		return
 	}
 	json.NewEncoder(w).Encode(uptime)
@@ -1086,12 +1095,12 @@ func GetFirstSeen(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 	aggregatedThrough, err := database.GetAggregatedThrough(db, chainID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get aggregation watermark: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get aggregation watermark", err)
 		return
 	}
 	firstSeen, err := database.GetFirstSeen(db, chainID, aggregatedThrough)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get First Seen metrics: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get First Seen metrics", err)
 		return
 	}
 	json.NewEncoder(w).Encode(firstSeen)
@@ -1122,12 +1131,12 @@ func GetTxContrib(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 	aggregatedThrough, err := database.GetAggregatedThrough(db, chainID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get aggregation watermark: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get aggregation watermark", err)
 		return
 	}
 	txcontrib, err := database.TxContrib(db, chainID, period, aggregatedThrough)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get TxContrib metrics: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get TxContrib metrics", err)
 		return
 	}
 	json.NewEncoder(w).Encode(txcontrib)
@@ -1160,12 +1169,12 @@ func GetMissingBlock(w http.ResponseWriter, r *http.Request, db *gorm.DB) {
 	}
 	aggregatedThrough, err := database.GetAggregatedThrough(db, chainID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get aggregation watermark: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get aggregation watermark", err)
 		return
 	}
 	txcontrib, err := database.MissingBlock(db, chainID, period, aggregatedThrough)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get Missing Block metrics: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get Missing Block metrics", err)
 		return
 	}
 	json.NewEncoder(w).Encode(txcontrib)
@@ -1240,7 +1249,7 @@ func GetAddrMonikerHandler(w http.ResponseWriter, r *http.Request, db *gorm.DB) 
 	}
 	moniker, err := database.GetMonikerByAddr(db, chainID, addr)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get moniker: %v", err), http.StatusInternalServerError)
+		writeDBError(w, "get moniker", err)
 		return
 	}
 	if moniker == "" {

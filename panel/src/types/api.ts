@@ -80,11 +80,18 @@ export interface User {
 export interface WebhookAdmin {
   id: number
   user_id: string
+  /** Redacted by the server: never holds the webhook's token. */
   url: string
   type: string
   description: string
   chain_id: string | null
   kind: 'validator' | 'govdao'
+  /** Permanent delivery failures in a row; at 3 the webhook is disabled. */
+  consecutive_failures: number
+  last_failure_at: string | null
+  last_status: number | null
+  /** Set when the webhook was disabled; its owner re-enables it by editing it. */
+  disabled_at: string | null
 }
 
 // ── Telegram ─────────────────────────────────────────────────────
