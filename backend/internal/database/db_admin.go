@@ -116,7 +116,7 @@ type WebhookAdmin struct {
 
 // GetAllWebhooksAdmin returns all webhooks from both tables.
 func GetAllWebhooksAdmin(db *gorm.DB) ([]WebhookAdmin, error) {
-	var result []WebhookAdmin
+	result := []WebhookAdmin{} // never nil: the panel needs [], not null
 
 	var govdao []WebhookGovDAO
 	if err := db.Find(&govdao).Error; err != nil {

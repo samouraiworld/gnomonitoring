@@ -25,13 +25,14 @@ Entries are ordered newest-first within each section.
 - **Webhook and bot tokens kept out of more places** — `GET /admin/webhooks`
   returns webhook URLs redacted like the send log (the panel no longer offers
   to copy them); a failed Telegram `getMe` call no longer logs the bot token;
-  the SQLite to PostgreSQL migration tool logs failed statements without their
-  values.
+  the SQLite to PostgreSQL migration tool logs failed statements and copy
+  errors without row values.
 - **Fairer webhook delivery** — a fan-out starts its sends in a random order,
   so one cut short at its 60-second deadline does not always skip the newest
-  webhooks. A successful send always resets the failure count, also when
-  another fan-out raised it meanwhile, so only failures in a row disable a
-  webhook. The panel shows disabled webhooks.
+  webhooks. A successful send now resets the failure count also when another
+  fan-out raised it after this one loaded its webhooks. Results are applied in
+  the order they reach the database, which for sends at the same moment may
+  not be the order they ended. The panel shows disabled webhooks.
 - **Bounded webhook fan-out** — every outbound fan-out (validator alerts,
   RESOLVED, latency and chain notices, GovDAO proposals and notices, user
   reports, daily reports) sends in parallel, at most 16 sends at once for the

@@ -28,7 +28,8 @@ func main() {
 	}
 
 	// Not logger.Default: it prints failed statements with their values, and
-	// the copied rows hold webhook URLs and emails.
+	// the copied rows hold webhook URLs and emails. For the same reason the
+	// copy errors below are logged as database.ErrorSummary.
 	// The copies below take whole tables on purpose, every chain together:
 	// each row keeps its chain_id.
 	gormCfg := &gorm.Config{Logger: database.NewGormLogger()}
@@ -109,7 +110,7 @@ func step(name string, fn func() error) {
 	log.Printf("[%s] starting...", name)
 	start := time.Now()
 	if err := fn(); err != nil {
-		log.Fatalf("[%s] failed: %v", name, err)
+		log.Fatalf("[%s] failed: %s", name, database.ErrorSummary(err))
 	}
 	log.Printf("[%s] done in %s", name, time.Since(start).Round(time.Millisecond))
 }
@@ -133,7 +134,7 @@ func copySmallTable[T any](src, dst *gorm.DB, seqTable string) {
 	typeName := fmt.Sprintf("%T", zero)
 
 	if err := src.Find(&rows).Error; err != nil {
-		log.Fatalf("read %s from sqlite: %v", typeName, err)
+		log.Fatalf("read %s from sqlite: %s", typeName, database.ErrorSummary(err))
 	}
 	if len(rows) == 0 {
 		log.Printf("[%s] 0 rows — skipped", typeName)
@@ -141,13 +142,13 @@ func copySmallTable[T any](src, dst *gorm.DB, seqTable string) {
 	}
 	start := time.Now()
 	if err := dst.CreateInBatches(&rows, insertBatchSize).Error; err != nil {
-		log.Fatalf("write %s to postgres: %v", typeName, err)
+		log.Fatalf("write %s to postgres: %s", typeName, database.ErrorSummary(err))
 	}
 	log.Printf("[%s] %d rows copied in %s", typeName, len(rows), time.Since(start).Round(time.Millisecond))
 
 	if seqTable != "" {
 		if err := resetSequence(dst, seqTable); err != nil {
-			log.Fatalf("resetSequence %s: %v", seqTable, err)
+			log.Fatalf("resetSequence %s: %s", seqTable, database.ErrorSummary(err))
 		}
 		log.Printf("[%s] sequence reset on %s", typeName, seqTable)
 	}
@@ -204,7 +205,7 @@ func copyDailyParticipations(pgDSN string, src *gorm.DB) {
 			lastRowID, copyBatchSize,
 		).Scan(&rows).Error
 		if err != nil {
-			log.Fatalf("[daily_participations] read from sqlite: %v", err)
+			log.Fatalf("[daily_participations] read from sqlite: %s", database.ErrorSummary(err))
 		}
 		if len(rows) == 0 {
 			break
@@ -216,7 +217,7 @@ func copyDailyParticipations(pgDSN string, src *gorm.DB) {
 		})
 		n, err := pool.CopyFrom(ctx, pgx.Identifier{"daily_participations"}, cols, source)
 		if err != nil {
-			log.Fatalf("[daily_participations] COPY to postgres: %v", err)
+			log.Fatalf("[daily_participations] COPY to postgres: %s", database.ErrorSummary(err))
 		}
 
 		total += n

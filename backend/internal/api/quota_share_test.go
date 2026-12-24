@@ -147,3 +147,11 @@ func TestAdminGetWebhooks_RedactsURL(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "webhooks/42/")
 	assert.Contains(t, w.Body.String(), "services/T1/B2/")
 }
+
+// With no webhook the admin list is an empty array, not null.
+func TestAdminGetWebhooks_EmptyIsArray(t *testing.T) {
+	w := httptest.NewRecorder()
+	handleGetWebhooks(w, nil, testoutils.NewTestDB(t))
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.JSONEq(t, `[]`, w.Body.String())
+}
