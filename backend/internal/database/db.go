@@ -351,17 +351,20 @@ func CountWalletCreateEvents(db *gorm.DB, window time.Duration, userID string) (
 	return row.Total, row.User, err
 }
 
-// IsEstablishedUser reports whether userID's users row is older than minAge,
-// by PostgreSQL time, and userID owns at least one alert contact or enabled
-// webhook. A webhook disabled after repeated failures does not count: a
-// made-up URL ends that way.
+// IsEstablishedUser reports whether userID owns an alert contact or an
+// enabled webhook created more than minAge ago, by PostgreSQL time. The age
+// is the row's, not the users row's: POST /users is free of any quota, and
+// webhooks and contacts can exist without a users row. A webhook disabled
+// after repeated failures does not count: a made-up URL ends that way.
 func IsEstablishedUser(db *gorm.DB, userID string, minAge time.Duration) (bool, error) {
 	var ok bool
-	err := db.Raw(`SELECT EXISTS (SELECT 1 FROM users
-			WHERE user_id = @user AND created_at < statement_timestamp() - make_interval(secs => @age))
-		AND (EXISTS (SELECT 1 FROM webhook_validators WHERE user_id = @user AND disabled_at IS NULL)
-			OR EXISTS (SELECT 1 FROM webhook_gov_daos WHERE user_id = @user AND disabled_at IS NULL)
-			OR EXISTS (SELECT 1 FROM alert_contacts WHERE user_id = @user))`,
+	err := db.Raw(`WITH c AS (SELECT statement_timestamp() - make_interval(secs => @age) AS cutoff)
+		SELECT EXISTS (SELECT 1 FROM webhook_validators, c
+				WHERE user_id = @user AND disabled_at IS NULL AND created_at < c.cutoff)
+			OR EXISTS (SELECT 1 FROM webhook_gov_daos, c
+				WHERE user_id = @user AND disabled_at IS NULL AND created_at < c.cutoff)
+			OR EXISTS (SELECT 1 FROM alert_contacts, c
+				WHERE user_id = @user AND created_at < c.cutoff)`,
 		sql.Named("user", userID), sql.Named("age", minAge.Seconds())).Scan(&ok).Error
 	return ok, err
 }

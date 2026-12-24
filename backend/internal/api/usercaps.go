@@ -74,8 +74,8 @@ const (
 	reservedWalletCreatesPerWindow   = 50
 	maxWalletCreatesPerAddressWindow = 20
 	walletCreateWindow               = time.Hour
-	// establishedAddressAge is how old an address's users row must be for it
-	// to use the reserved part of the global quota.
+	// establishedAddressAge is how old an address's alert contact or enabled
+	// webhook must be for it to use the reserved part of the global quota.
 	establishedAddressAge = 7 * 24 * time.Hour
 	// quotaRetryAfter is the Retry-After hint sent with a quota 429; the
 	// exact time a slot frees up is not computed.

@@ -11,10 +11,10 @@ Entries are ordered newest-first within each section.
 
 - **Part of the wallet create quota reserved for established addresses** —
   with `user_identity: gno_address`, the last 50 of the 200 creates per hour
-  are for addresses whose `users` row is more than 7 days old and which own an
-  alert contact or an enabled webhook. Any other address gets
-  `429 {"error":"global_quota_reached"}` from 150 creates on, so many new
-  wallets together no longer lock out existing users for the hour. The
+  are for addresses that own an alert contact or an enabled webhook more than
+  7 days old. Any other address gets `429 {"error":"global_quota_reached"}`
+  from 150 creates on, so a burst of new wallets no longer uses up the hourly
+  quota of established users. Wallets prepared a week ahead still can. The
   per-address limit (20) and `clerk_user_id` mode are unchanged.
 - **Database error text kept from clients** — the user, webhook, alert
   contact, report hour and public metrics routes answer a fixed

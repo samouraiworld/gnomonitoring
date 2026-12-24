@@ -17,11 +17,12 @@ import (
 	"github.com/samouraiworld/gnomonitoring/backend/internal/testoutils"
 )
 
-// addUserAged creates userID's users row, dated age ago by PostgreSQL time.
-func addUserAged(t *testing.T, db *gorm.DB, userID string, age time.Duration) {
+// addAged stores row (a pointer to a model with a created_at), dated age ago
+// by PostgreSQL time.
+func addAged(t *testing.T, db *gorm.DB, row any, age time.Duration) {
 	t.Helper()
-	require.NoError(t, database.InsertWalletUser(userID, db))
-	require.NoError(t, db.Exec("UPDATE users SET created_at = now() - make_interval(secs => ?) WHERE user_id = ?", age.Seconds(), userID).Error)
+	require.NoError(t, db.Create(row).Error)
+	require.NoError(t, db.Model(row).UpdateColumn("created_at", gorm.Expr("now() - make_interval(secs => ?)", age.Seconds())).Error)
 }
 
 // Once the open part of the global quota is used up, only established
@@ -32,9 +33,9 @@ func TestWalletMode_ReservedQuotaShare(t *testing.T) {
 	const open = maxWalletCreatesPerWindow - reservedWalletCreatesPerWindow
 
 	newcomer, established := gnoAddress(t, 0x91), gnoAddress(t, 0x92)
-	addUserAged(t, db, newcomer, time.Minute)
-	addUserAged(t, db, established, establishedAddressAge+time.Hour)
-	require.NoError(t, db.Create(&database.AlertContact{UserID: established, Moniker: "m", NameContact: "old"}).Error)
+	// An old account with a new contact is still a newcomer.
+	addAged(t, db, &database.User{UserID: newcomer}, 30*24*time.Hour)
+	addAged(t, db, &database.AlertContact{UserID: established, Moniker: "m", NameContact: "old"}, establishedAddressAge+time.Hour)
 	post := func(addr string) *httptest.ResponseRecorder {
 		return serve(mux, http.MethodPost, "/alert-contacts", "Bearer "+walletToken(t, realm, addr, nil), quotaContactBody)
 	}
@@ -62,8 +63,8 @@ func TestWalletMode_ReservedQuotaShare(t *testing.T) {
 	assert.JSONEq(t, `{"error":"global_quota_reached"}`, w.Body.String())
 }
 
-// Established: a users row older than the age, and a contact or an enabled
-// webhook of one's own.
+// Established: an alert contact or an enabled webhook of one's own, itself
+// older than the age. The users row plays no part.
 func TestIsEstablishedUser(t *testing.T) {
 	db := testoutils.NewTestDB(t)
 	now := time.Now()
@@ -77,32 +78,32 @@ func TestIsEstablishedUser(t *testing.T) {
 		return &database.WebhookValidator{UserID: u, URL: "https://x/" + u, Type: "discord",
 			WebhookDeliveryState: database.WebhookDeliveryState{DisabledAt: &now}}
 	}
+	account := func(u string) any { return &database.User{UserID: u} }
 	cases := []struct {
 		name string
-		age  time.Duration // 0: no users row
 		row  func(string) any
+		age  time.Duration
 		want bool
 	}{
-		{"old with contact", old, contact, true},
-		{"old with validator webhook", old, validator, true},
-		{"old with govdao webhook", old, govdao, true},
-		{"old with disabled webhook only", old, disabled, false},
-		{"old with nothing", old, nil, false},
-		{"young with contact", young, contact, false},
-		{"no users row", 0, contact, false},
+		{"old contact", contact, old, true},
+		{"old validator webhook", validator, old, true},
+		{"old govdao webhook", govdao, old, true},
+		{"old disabled webhook", disabled, old, false},
+		{"old account only", account, old, false},
+		{"young contact", contact, young, false},
+		{"young validator webhook", validator, young, false},
+		{"young govdao webhook", govdao, young, false},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			addr := gnoAddress(t, byte(0xa0+i))
-			if tc.age > 0 {
-				addUserAged(t, db, addr, tc.age)
-			}
-			if tc.row != nil {
-				require.NoError(t, db.Create(tc.row(addr)).Error)
-			}
+			addAged(t, db, tc.row(addr), tc.age)
 			got, err := database.IsEstablishedUser(db, addr, establishedAddressAge)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
+			other, err := database.IsEstablishedUser(db, gnoAddress(t, 0xff), establishedAddressAge)
+			require.NoError(t, err)
+			assert.False(t, other, "another address's rows do not count")
 		})
 	}
 }
