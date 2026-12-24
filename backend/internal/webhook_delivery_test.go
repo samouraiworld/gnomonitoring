@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -407,4 +408,48 @@ func TestMultiSendReportGovdao_FiltersByChain(t *testing.T) {
 	assert.Equal(t, 1, hits("/a"))
 	assert.Equal(t, 0, hits("/b"))
 	assert.Equal(t, 1, hits("/all"))
+}
+
+// A success resets the count another fan-out raised after this one loaded its
+// targets: failures with a success between them are not "in a row".
+func TestFanOut_SuccessResetsFailureRecordedSinceLoad(t *testing.T) {
+	db := testoutils.NewTestDB(t)
+	wh := database.WebhookGovDAO{UserID: "u", URL: "https://discord.com/api/webhooks/1/" + secretToken, Type: "discord"}
+	require.NoError(t, db.Create(&wh).Error)
+	targets, err := LoadWebhookTargets(db, WebhookKindGovDAO, "user_id = ?", "u")
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+
+	_, err = database.RecordWebhookDelivery(db, database.TableWebhookGovDAO, wh.ID, wh.URL, database.DeliveryResult{Permanent: true}, webhookDisableThreshold)
+	require.NoError(t, err)
+	for _, err := range FanOut(db, "test", targets, func(WebhookTarget) error { return nil }) {
+		require.NoError(t, err)
+	}
+
+	var got database.WebhookGovDAO
+	require.NoError(t, db.First(&got, wh.ID).Error)
+	assert.Equal(t, 0, got.ConsecutiveFailures)
+}
+
+// Sends do not always start in target order: a fan-out cut short by its
+// deadline must not always skip the same webhooks.
+func TestFanOut_StartOrderVaries(t *testing.T) {
+	orig := webhookSendSlots
+	webhookSendSlots = make(chan struct{}, 1) // one at a time: calls follow start order
+	t.Cleanup(func() { webhookSendSlots = orig })
+
+	inOrder := 0
+	const runs = 5
+	for range runs {
+		var ids []int
+		FanOut(nil, "test", targetsN(20), func(wt WebhookTarget) error {
+			ids = append(ids, wt.ID) // one slot: never concurrent
+			return nil
+		})
+		require.Len(t, ids, 20)
+		if slices.IsSorted(ids) {
+			inOrder++
+		}
+	}
+	assert.Less(t, inOrder, runs)
 }

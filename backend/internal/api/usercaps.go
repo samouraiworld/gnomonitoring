@@ -63,12 +63,20 @@ const userCapLockClass int32 = 0x67_63_61_70 // "gcap"
 // walletCreateWindow at most maxWalletCreatesPerWindow creates are allowed
 // for all addresses together and maxWalletCreatesPerAddressWindow per address.
 // The per-address share means one wallet alone cannot use up the global quota.
+// The last reservedWalletCreatesPerWindow creates of the global quota are for
+// established addresses only (database.IsEstablishedUser with
+// establishedAddressAge), so many new wallets together cannot lock out the
+// users who were there before them.
 // Every validator webhook is an outbound alert target, so this also bounds how
 // fast outbound alert work can grow.
 const (
 	maxWalletCreatesPerWindow        = 200
+	reservedWalletCreatesPerWindow   = 50
 	maxWalletCreatesPerAddressWindow = 20
 	walletCreateWindow               = time.Hour
+	// establishedAddressAge is how old an address's users row must be for it
+	// to use the reserved part of the global quota.
+	establishedAddressAge = 7 * 24 * time.Hour
 	// quotaRetryAfter is the Retry-After hint sent with a quota 429; the
 	// exact time a slot frees up is not computed.
 	quotaRetryAfter = 10 * time.Minute
@@ -104,7 +112,7 @@ var errCapReached = errors.New("cap reached")
 var errGlobalCapReached = errors.New("global cap reached")
 
 // Returned by insertWithinCap at the create quota: all wallet addresses
-// together, this address alone, or the quota lock not obtained in time.
+// together (or the part of it open to this address), this address alone, or the quota lock not obtained in time.
 var (
 	errGlobalQuotaReached  = errors.New("global quota reached")
 	errAddressQuotaReached = errors.New("address quota reached")
@@ -138,7 +146,8 @@ func capReached(w http.ResponseWriter, db *gorm.DB, userID string, c userCap) bo
 // errCapReached at the cap, so concurrent creates of one address cannot pass
 // it together. It then takes the global quota lock, counts the events of the
 // last walletCreateWindow and returns errGlobalQuotaReached or
-// errAddressQuotaReached at the create quota; otherwise it records the create
+// errAddressQuotaReached at the create quota (for an address that is not
+// established, the global quota without its reserved part); otherwise it records the create
 // and runs insert, all in one transaction. Locks are always taken in this
 // order (address, then global), so they cannot deadlock; waiting longer than
 // quotaLockTimeout for either returns errQuotaBusy. Outside that mode it is
@@ -200,6 +209,17 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		if mine >= maxWalletCreatesPerAddressWindow {
 			return errAddressQuotaReached
 		}
+		// Looked up only once the open part is used up.
+		if total >= maxWalletCreatesPerWindow-reservedWalletCreatesPerWindow {
+			established, err := database.IsEstablishedUser(tx, userID, establishedAddressAge)
+			if err != nil {
+				return err
+			}
+			if !established {
+				logOpenQuotaReached()
+				return errGlobalQuotaReached
+			}
+		}
 		if err := database.InsertWalletCreateEvent(tx, userID); err != nil {
 			return err
 		}
@@ -221,9 +241,9 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 	return err
 }
 
-// lastQuotaLog and lastCapLog are the Unix times of the last global quota
-// and global cap log lines.
-var lastQuotaLog, lastCapLog atomic.Int64
+// lastQuotaLog, lastOpenQuotaLog and lastCapLog are the Unix times of the
+// last global quota, open part and global cap log lines.
+var lastQuotaLog, lastOpenQuotaLog, lastCapLog atomic.Int64
 
 // logAtMostEveryInterval reports whether a log line spaced by
 // quotaLogInterval may be written now, last holding the time of the previous
@@ -240,6 +260,15 @@ func logAtMostEveryInterval(last *atomic.Int64) bool {
 func logGlobalQuotaReached() {
 	if logAtMostEveryInterval(&lastQuotaLog) {
 		log.Printf("[usercaps] warning: global wallet create quota reached (%d per %s); wallet users' creates are refused", maxWalletCreatesPerWindow, walletCreateWindow)
+	}
+}
+
+// logOpenQuotaReached logs a refusal of a new address because only the
+// reserved part of the global quota is left, at most once per
+// quotaLogInterval.
+func logOpenQuotaReached() {
+	if logAtMostEveryInterval(&lastOpenQuotaLog) {
+		log.Printf("[usercaps] warning: open part of the global wallet create quota used up (%d of %d per %s); only established addresses can still create", maxWalletCreatesPerWindow-reservedWalletCreatesPerWindow, maxWalletCreatesPerWindow, walletCreateWindow)
 	}
 }
 

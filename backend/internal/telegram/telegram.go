@@ -287,6 +287,16 @@ func waitSendTurn(ctx context.Context, botToken, method string, chatID int64, pa
 	return nil
 }
 
+// withoutURL returns the cause of a *url.Error instead of the error itself,
+// whose message quotes the request URL and so the bot token.
+func withoutURL(err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return uerr.Err
+	}
+	return err
+}
+
 // postTelegram sends one request. A transport error is returned without its
 // *url.Error wrapper, whose message carries the URL and so the bot token.
 func postTelegram(ctx context.Context, apiURL string, jsonBody []byte) (int, telegramResponse, error) {
@@ -299,11 +309,7 @@ func postTelegram(ctx context.Context, apiURL string, jsonBody []byte) (int, tel
 
 	resp, err := telegramHTTPClient.Do(req)
 	if err != nil {
-		var uerr *url.Error
-		if errors.As(err, &uerr) {
-			err = uerr.Err
-		}
-		return 0, res, fmt.Errorf("do request: %w", err)
+		return 0, res, fmt.Errorf("do request: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -483,7 +489,7 @@ func fetchBotUsername(token string) (string, error) {
 	apiURL := telegramAPIBaseURL + "/bot" + url.PathEscape(token) + "/getMe"
 	resp, err := telegramHTTPClient.Get(apiURL)
 	if err != nil {
-		return "", fmt.Errorf("do request: %w", err)
+		return "", fmt.Errorf("do request: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 

@@ -597,8 +597,13 @@ func handleDeleteUser(w http.ResponseWriter, r *http.Request, db *gorm.DB, userI
 func handleGetWebhooks(w http.ResponseWriter, _ *http.Request, db *gorm.DB) {
 	webhooks, err := database.GetAllWebhooksAdmin(db)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeDBError(w, "list webhooks (admin)", err)
 		return
+	}
+	// An operator needs to tell webhooks apart, not to post with them: the
+	// URL's token stays with its owner.
+	for i := range webhooks {
+		webhooks[i].URL = internal.RedactWebhookURL(webhooks[i].URL)
 	}
 	writeJSON(w, http.StatusOK, webhooks)
 }
