@@ -29,6 +29,8 @@ func main() {
 
 	// Not logger.Default: it prints failed statements with their values, and
 	// the copied rows hold webhook URLs and emails.
+	// The copies below take whole tables on purpose, every chain together:
+	// each row keeps its chain_id.
 	gormCfg := &gorm.Config{Logger: database.NewGormLogger()}
 
 	log.Printf("opening SQLite source: %s", *sqlitePath)
