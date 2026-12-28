@@ -303,8 +303,9 @@ webhook create answers `409 {"error":"global_cap_reached"}` to every address
 until rows are deleted. It is a circuit breaker, not fairness: rows do not
 expire, so the ceiling, once reached, stays reached. A refusal is logged at most
 once a minute and the gauge `gnoland_wallet_webhooks` follows the count (each
-wallet webhook create, and every 10 minutes); alert an operator well before
-2,000. The ceiling is checked under the global quota lock, before the quota,
+wallet webhook create, and every 10 minutes). This repository ships no
+Prometheus rules: alert an operator well before 2,000, for example with
+`max(gnoland_wallet_webhooks) > 1600` for 15 minutes. The ceiling is checked under the global quota lock, before the quota,
 so a refused create spends none.
 Creates are also counted, in the append-only table `wallet_create_events`
 (one row per webhook or alert contact created; deleting the row does not give
@@ -320,10 +321,16 @@ transaction, after the per-address cap; a create that waits more than 3 seconds
 for either lock gets `429 {"error":"quota_busy"}` with `Retry-After: 5`. The
 quota bounds what one person with many free wallets can add, and with it how
 fast outbound alert work can grow; the per-address share keeps one wallet from
-using it up alone. Many wallets together still can (10 suffice), which blocks
-wallet creates until the hour passes: the quota trades that for bounded growth.
-A refusal at the global quota is logged (at most once a minute) so an operator
-sees it. The quota counts creates only: changing an existing webhook's URL
+using it up alone. The last 50 of the 200 creates are reserved for established
+addresses: those owning an alert contact or enabled webhook that is itself more
+than 7 days old (the age of the account does not count, since `POST /users` is
+free). Any other address, one whose webhooks are all disabled included, gets
+`global_quota_reached` once 150 creates were made in the hour, so a burst of
+new wallets (8 suffice to use up the 150) does not use up the hourly quota of
+established users. This raises the cost of a lockout, it does not rule it out:
+wallets that each spent a create a week ahead can use up the reserved part too,
+and the 2,000 webhook ceiling above applies to every address. A refusal at the open part or at the whole
+quota is logged (each at most once a minute) so an operator sees it. The quota counts creates only: changing an existing webhook's URL
 (`PUT`) is limited by the request rate limit alone.
 `POST /users` and `PUT /users` ignore `email` and `name`: a wallet user's row
 has neither (`users.email` and `users.nameuser` are nullable since this

@@ -351,6 +351,24 @@ func CountWalletCreateEvents(db *gorm.DB, window time.Duration, userID string) (
 	return row.Total, row.User, err
 }
 
+// IsEstablishedUser reports whether userID owns an alert contact or an
+// enabled webhook created more than minAge ago, by PostgreSQL time. The age
+// is the row's, not the users row's: POST /users is free of any quota, and
+// webhooks and contacts can exist without a users row. A webhook disabled
+// after repeated failures does not count: a made-up URL ends that way.
+func IsEstablishedUser(db *gorm.DB, userID string, minAge time.Duration) (bool, error) {
+	var ok bool
+	err := db.Raw(`WITH c AS (SELECT statement_timestamp() - make_interval(secs => @age) AS cutoff)
+		SELECT EXISTS (SELECT 1 FROM webhook_validators, c
+				WHERE user_id = @user AND disabled_at IS NULL AND created_at < c.cutoff)
+			OR EXISTS (SELECT 1 FROM webhook_gov_daos, c
+				WHERE user_id = @user AND disabled_at IS NULL AND created_at < c.cutoff)
+			OR EXISTS (SELECT 1 FROM alert_contacts, c
+				WHERE user_id = @user AND created_at < c.cutoff)`,
+		sql.Named("user", userID), sql.Named("age", minAge.Seconds())).Scan(&ok).Error
+	return ok, err
+}
+
 // InsertWalletCreateEvent records that userID created a row now, by
 // PostgreSQL time: every instance then uses the same clock for the quota
 // window. statement_timestamp(), not now() (the transaction start): the

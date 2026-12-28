@@ -520,3 +520,16 @@ func TestCallTelegram_TransportErrorHidesToken(t *testing.T) {
 	assert.NotContains(t, err.Error(), "secret-token")
 	assert.False(t, errors.Is(err, ErrChatBlocked))
 }
+
+// The getMe error is logged by its callers: it must not quote the request
+// URL, which holds the bot token.
+func TestFetchBotUsername_TransportErrorHidesToken(t *testing.T) {
+	restore := telegramAPIBaseURL
+	telegramAPIBaseURL = "http://127.0.0.1:1"
+	t.Cleanup(func() { telegramAPIBaseURL = restore })
+
+	_, err := fetchBotUsername("secret-token")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "secret-token")
+	assert.ErrorContains(t, err, "do request")
+}

@@ -76,7 +76,7 @@ type HourReport struct {
 type AlertContact struct {
 	ID          int       `gorm:"primaryKey;autoIncrement;column:id"`
 	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime"`
-	UserID      string    `gorm:"column:user_id;not null" `
+	UserID      string    `gorm:"column:user_id;not null;index:idx_alert_contacts_user" `
 	Moniker     string    `gorm:"column:moniker;not null" `
 	NameContact string    `gorm:"column:namecontact;not null" `
 	MentionTag  string    `gorm:"column:mention_tag" `
