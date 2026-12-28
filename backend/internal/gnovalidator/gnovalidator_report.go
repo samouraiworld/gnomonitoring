@@ -153,26 +153,25 @@ func SheduleTelegramReport(chatID int64, chainID string, hour, minute int, timez
 // Block Kit). Unlike the disabled/stuck report path (dispatchPlainTextReport),
 // this never falls back to a single shared plain-text string.
 func dispatchDailyReportToWebhooks(db *gorm.DB, userID, chainID string, data DailyReportData) error {
-	var webhooks []database.WebhookValidator
-	if err := db.Where("user_id = ? AND (chain_id = ? OR chain_id IS NULL)", userID, chainID).
-		Find(&webhooks).Error; err != nil {
+	targets, err := internal.LoadWebhookTargets(db, internal.WebhookKindValidator,
+		"user_id = ? AND (chain_id = ? OR chain_id IS NULL)", userID, chainID)
+	if err != nil {
 		return fmt.Errorf("failed to fetch webhooks for user %s: %w", userID, err)
 	}
 
-	for _, wh := range webhooks {
+	errs := internal.FanOut(db, "daily report", targets, func(wh internal.WebhookTarget) error {
 		switch wh.Type {
 		case "discord":
-			embed := RenderDailyReportDiscordEmbed(data)
-			if err := sendDiscordEmbed(embed, wh.URL); err != nil {
-				log.Printf("❌ Failed to send daily report embed to %s: %v", internal.RedactWebhookURL(wh.URL), err)
-			}
+			return sendDiscordEmbed(RenderDailyReportDiscordEmbed(data), wh.URL)
 		case "slack":
-			blocks := RenderDailyReportSlackBlocks(data)
-			if err := sendSlackBlocks(blocks, wh.URL); err != nil {
-				log.Printf("❌ Failed to send daily report blocks to %s: %v", internal.RedactWebhookURL(wh.URL), err)
-			}
-		default:
-			log.Printf("⚠️ Unknown webhook type for user %s: %s", userID, wh.Type)
+			return sendSlackBlocks(RenderDailyReportSlackBlocks(data), wh.URL)
+		}
+		log.Printf("⚠️ Unknown webhook type for user %s: %s", userID, wh.Type)
+		return nil
+	})
+	for i, err := range errs {
+		if err != nil && !internal.IsFanOutDeadline(err) {
+			log.Printf("❌ Failed to send daily report (%s) to %s: %v", targets[i].Type, internal.RedactWebhookURL(targets[i].URL), err)
 		}
 	}
 	return nil

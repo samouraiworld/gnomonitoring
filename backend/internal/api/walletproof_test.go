@@ -378,7 +378,7 @@ func fillWebhooks(t *testing.T, db *gorm.DB, addr string, n int) {
 	}
 }
 
-// Both webhook create routes refuse the 51st webhook of an address.
+// Both webhook create routes refuse the 11th webhook of an address.
 func TestWalletMode_WebhookCap(t *testing.T) {
 	realm, mux, db := walletModeMux(t)
 	internal.Config.Chains = map[string]*internal.ChainConfig{"test12": {Enabled: true}}

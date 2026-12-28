@@ -279,7 +279,7 @@ func TestCreateWebhookHandler_FailedInsertSendsNoSample(t *testing.T) {
 func TestCapReached_DoesNotLeakDBError(t *testing.T) {
 	walletIdentityMode.Store(true)
 	t.Cleanup(func() { walletIdentityMode.Store(false) })
-	failing := userCap{"webhooks", 1, func(*gorm.DB, string) (int64, error) {
+	failing := userCap{what: "webhooks", limit: 1, count: func(*gorm.DB, string) (int64, error) {
 		return 0, errors.New(`relation "secret_table" does not exist`)
 	}}
 	w := httptest.NewRecorder()

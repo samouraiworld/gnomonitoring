@@ -296,8 +296,16 @@ The user id is then the proven address, never `sub` or `clerk_user_id`. Every
 route that keys rows by a user is in `userRoutePaths` (`internal/api/api.go`)
 and goes through this chain; a later route that keys data by a wallet (for
 example validator ownership) must call `requireWalletProof` too. Each address
-may own at most 50 webhooks (GovDAO and validator together) and 100 alert
-contacts (`409` beyond; count and insert run under a per-address lock).
+may own at most 10 webhooks (GovDAO and validator together) and 30 alert
+contacts (`409` beyond; count and insert run under a per-address lock). All
+wallet addresses together may own at most 2,000 webhooks: past that ceiling a
+webhook create answers `409 {"error":"global_cap_reached"}` to every address
+until rows are deleted. It is a circuit breaker, not fairness: rows do not
+expire, so the ceiling, once reached, stays reached. A refusal is logged at most
+once a minute and the gauge `gnoland_wallet_webhooks` follows the count (each
+wallet webhook create, and every 10 minutes); alert an operator well before
+2,000. The ceiling is checked under the global quota lock, before the quota,
+so a refused create spends none.
 Creates are also counted, in the append-only table `wallet_create_events`
 (one row per webhook or alert contact created; deleting the row does not give
 the create back, nor does deleting the account; events older than one hour are

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
+	"github.com/samouraiworld/gnomonitoring/backend/internal"
 	"github.com/samouraiworld/gnomonitoring/backend/internal/database"
 )
 
@@ -22,20 +23,33 @@ import (
 // one address can make are bounded. Clerk mode keeps today's behaviour.
 const (
 	// maxWebhooksPerAddress counts GovDAO and validator webhooks together.
-	maxWebhooksPerAddress      = 50
-	maxAlertContactsPerAddress = 100
+	maxWebhooksPerAddress      = 10
+	maxAlertContactsPerAddress = 30
+	// maxWalletWebhooks is the ceiling on webhooks owned by all wallet
+	// addresses together (database.CountWalletWebhooks). The create quota
+	// bounds how fast they grow, not how many there are: rows do not expire.
+	// It is a circuit breaker for the operator, not fairness: once reached,
+	// every wallet webhook create is refused until rows are deleted.
+	maxWalletWebhooks = 2000
 )
 
-// userCap is one per-address cap: what it counts, its limit and how to count.
+// userCap is one per-address cap: what it counts, its limit and how to
+// count. When countAll is set, all wallet addresses together may also own at
+// most ceiling rows.
 type userCap struct {
-	what  string
-	limit int64
-	count func(*gorm.DB, string) (int64, error)
+	what     string
+	limit    int64
+	count    func(*gorm.DB, string) (int64, error)
+	ceiling  int64
+	countAll func(*gorm.DB) (int64, error)
 }
 
 var (
-	webhookCap      = userCap{"webhooks", maxWebhooksPerAddress, database.CountUserWebhooks}
-	alertContactCap = userCap{"alert contacts", maxAlertContactsPerAddress, database.CountUserAlertContacts}
+	webhookCap = userCap{
+		what: "webhooks", limit: maxWebhooksPerAddress, count: database.CountUserWebhooks,
+		ceiling: maxWalletWebhooks, countAll: database.CountWalletWebhooks,
+	}
+	alertContactCap = userCap{what: "alert contacts", limit: maxAlertContactsPerAddress, count: database.CountUserAlertContacts}
 )
 
 // userCapLockClass is the first key of the per-address cap advisory lock.
@@ -64,6 +78,8 @@ const (
 	// quotaLockTimeout bounds the wait for either advisory lock, so a queue
 	// of creates cannot hold pooled connections for long.
 	quotaLockTimeout = "3s"
+	// quotaStatementTimeout bounds each statement of the quota transaction.
+	quotaStatementTimeout = "5s"
 	// globalQuotaLockClass names the advisory lock that serialises the quota
 	// count, the event insert and the row insert. Its second key is the hash
 	// of the current schema: advisory locks are database-wide, and two
@@ -82,6 +98,10 @@ const (
 
 // errCapReached is returned by insertWithinCap when the address is at its cap.
 var errCapReached = errors.New("cap reached")
+
+// errGlobalCapReached is returned by insertWithinCap when all wallet
+// addresses together own the cap's ceiling.
+var errGlobalCapReached = errors.New("global cap reached")
 
 // Returned by insertWithinCap at the create quota: all wallet addresses
 // together, this address alone, or the quota lock not obtained in time.
@@ -127,9 +147,15 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 	if !walletIdentityMode.Load() {
 		return insert(db)
 	}
+	walletWebhooks := int64(-1) // counted under the lock, when the cap has a ceiling
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SET LOCAL lock_timeout = '` + quotaLockTimeout + `'`).Error; err != nil {
 			return fmt.Errorf("set lock timeout: %w", err)
+		}
+		// lock_timeout bounds the waits only: this bounds each statement
+		// (the counts scan whole tables) while the global lock is held.
+		if err := tx.Exec(`SET LOCAL statement_timeout = '` + quotaStatementTimeout + `'`).Error; err != nil {
+			return fmt.Errorf("set statement timeout: %w", err)
 		}
 		// Two-key form: its own lock space, apart from the single-key
 		// advisory locks used elsewhere (realm usage).
@@ -145,6 +171,19 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		}
 		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, globalQuotaLockClass).Error; err != nil {
 			return fmt.Errorf("lock global quota: %w", err)
+		}
+		// Under the global lock, so concurrent creates cannot pass the
+		// ceiling together; before the quota, so a refusal spends none.
+		if c.countAll != nil {
+			all, err := c.countAll(tx)
+			if err != nil {
+				return err
+			}
+			walletWebhooks = all
+			if all >= c.ceiling {
+				logGlobalCapReached(c)
+				return errGlobalCapReached
+			}
 		}
 		// Times come from PostgreSQL, so instances with skewed clocks share
 		// one window. Old events are pruned by startWalletCreateEventPruner,
@@ -166,6 +205,15 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 		}
 		return insert(tx)
 	})
+	// Set after the commit, outside the lock: concurrent creates may set it
+	// out of order, one behind at most until the next count (create or
+	// prune tick).
+	switch {
+	case err == nil && walletWebhooks >= 0:
+		internal.WalletWebhooks.Set(float64(walletWebhooks + 1))
+	case errors.Is(err, errGlobalCapReached):
+		internal.WalletWebhooks.Set(float64(walletWebhooks))
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == pgLockNotAvailable {
 		return errQuotaBusy
@@ -173,19 +221,35 @@ func insertWithinCap(db *gorm.DB, userID string, c userCap, insert func(*gorm.DB
 	return err
 }
 
-// lastQuotaLog is the Unix time of the last global quota log line.
-var lastQuotaLog atomic.Int64
+// lastQuotaLog and lastCapLog are the Unix times of the last global quota
+// and global cap log lines.
+var lastQuotaLog, lastCapLog atomic.Int64
+
+// logAtMostEveryInterval reports whether a log line spaced by
+// quotaLogInterval may be written now, last holding the time of the previous
+// one.
+func logAtMostEveryInterval(last *atomic.Int64) bool {
+	now := time.Now().Unix()
+	prev := last.Load()
+	return now-prev >= int64(quotaLogInterval.Seconds()) && last.CompareAndSwap(prev, now)
+}
 
 // logGlobalQuotaReached logs a global quota refusal, at most once per
 // quotaLogInterval: a full quota for all wallet users is worth an operator's
 // look (many wallets at once), but must not flood the log.
 func logGlobalQuotaReached() {
-	now := time.Now().Unix()
-	last := lastQuotaLog.Load()
-	if now-last < int64(quotaLogInterval.Seconds()) || !lastQuotaLog.CompareAndSwap(last, now) {
-		return
+	if logAtMostEveryInterval(&lastQuotaLog) {
+		log.Printf("[usercaps] warning: global wallet create quota reached (%d per %s); wallet users' creates are refused", maxWalletCreatesPerWindow, walletCreateWindow)
 	}
-	log.Printf("[usercaps] warning: global wallet create quota reached (%d per %s); wallet users' creates are refused", maxWalletCreatesPerWindow, walletCreateWindow)
+}
+
+// logGlobalCapReached logs a global cap refusal, at most once per
+// quotaLogInterval. Unlike the quota it does not clear by itself: an
+// operator must look at what fills it.
+func logGlobalCapReached(c userCap) {
+	if logAtMostEveryInterval(&lastCapLog) {
+		log.Printf("[usercaps] warning: wallet addresses own the global ceiling of %d %s; every new wallet one is refused until rows are deleted", c.ceiling, c.what)
+	}
 }
 
 var startPrunerOnce sync.Once
@@ -199,6 +263,12 @@ func startWalletCreateEventPruner(db *gorm.DB) {
 			prune := func() {
 				if _, err := pruneWalletCreateEvents(db); err != nil {
 					log.Printf("[usercaps] pruning wallet create events: %s", database.ErrorSummary(err))
+				}
+				// The gauge also follows deletes, not only creates.
+				if n, err := database.CountWalletWebhooks(db); err != nil {
+					log.Printf("[usercaps] counting wallet webhooks: %s", database.ErrorSummary(err))
+				} else {
+					internal.WalletWebhooks.Set(float64(n))
 				}
 			}
 			// Once at start too: a process restarted more often than the
@@ -229,7 +299,8 @@ func pruneWalletCreateEvents(db *gorm.DB) (int64, error) {
 }
 
 // writeInsertWithinCapError answers the refusals of insertWithinCap (409 at
-// the address cap, 429 at the create quota) and returns true. For any other
+// the address cap or the global ceiling, 429 at the create quota) and
+// returns true. For any other
 // error it logs a summary of it (database.ErrorSummary: a driver error's text can
 // quote row values, such as a webhook URL and its token) and answers a fixed
 // 500; with no error it writes nothing and returns false.
@@ -239,6 +310,10 @@ func writeInsertWithinCapError(w http.ResponseWriter, err error, c userCap) bool
 		return false
 	case errors.Is(err, errCapReached):
 		writeCapReached(w, c)
+	case errors.Is(err, errGlobalCapReached):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "global_cap_reached"})
 	case errors.Is(err, errGlobalQuotaReached):
 		writeQuota429(w, "global_quota_reached", quotaRetryAfter)
 	case errors.Is(err, errAddressQuotaReached):
