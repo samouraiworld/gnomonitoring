@@ -9,6 +9,19 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **Go module updates, pgx v5.14.1** — in the backend, `jackc/pgx/v5` moves
+  from v5.9.2 to v5.14.1, which fixes GHSA-w722-7wvf-5whx,
+  GHSA-xj8m-whmx-jxhc, GHSA-6h54-xp68-7vc5, GHSA-m6r9-8553-h4xj,
+  GHSA-j38q-h3ph-jjpq, GHSA-95fj-3fxw-g62g and GHSA-w9rp-vfrh-q8vv; the
+  committed configuration uses none of the affected modes. In the PostgreSQL
+  password of `config.yaml`, a backslash now escapes the next character, as in
+  libpq: write it twice. `coreos/go-oidc/v3` moves to v3.22.0,
+  `go-jose/go-jose/v4` to v4.1.8, `gorm.io/gorm` to v1.31.2,
+  `gorm.io/driver/postgres` to v1.6.3 and `golang.org/x/time` to v0.16.0;
+  `prometheus/client_golang` moves to v1.25.0 in both Go modules. pgx no
+  longer supports PostgreSQL 14; the compose files use PostgreSQL 16. The gno
+  version, the `go` line and the toolchain do not change. No gnomonitoring
+  code change.
 - **OpenTelemetry v1.48.0, minimatch 11.0.27, Dependabot updates** — in the
   backend and block_exporter modules, update the indirect
   `go.opentelemetry.io/otel` modules from v1.47.0 to v1.48.0
