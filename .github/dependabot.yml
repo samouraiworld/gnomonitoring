@@ -20,22 +20,17 @@ updates:
         exclude-patterns: ["github.com/gnolang/gno"]
         update-types: [minor, patch]
 
-  - package-ecosystem: gomod
-    directory: /block_exporter
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    groups:
-      block-exporter-go:
-        patterns: ["*"]
-        exclude-patterns: ["github.com/gnolang/gno"]
-        update-types: [minor, patch]
-
   - package-ecosystem: npm
     directory: /panel
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # typescript-eslint 8 only accepts TypeScript below 6.1. Remove this entry
+    # when a typescript-eslint release accepts TypeScript 7. It also holds back
+    # Dependabot security pull requests for these versions; alerts still open.
+    ignore:
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
     groups:
       panel-npm:
         patterns: ["*"]
@@ -65,21 +60,6 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       backend-docker:
-        patterns: ["*"]
-        update-types: [minor, patch]
-
-  - package-ecosystem: docker
-    directory: /block_exporter
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 2
-    # Every Go pin (go.mod toolchain, workflows, Dockerfiles, docs) moves in one
-    # change. A patch pull request here is the signal to move the others too.
-    ignore:
-      - dependency-name: golang
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
-    groups:
-      block-exporter-docker:
         patterns: ["*"]
         update-types: [minor, patch]
 

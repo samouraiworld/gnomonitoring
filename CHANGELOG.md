@@ -244,6 +244,14 @@ Entries are ordered newest-first within each section.
 
 ### Changed
 
+- **`block_exporter` removed** — the standalone exporter is no longer used. Its
+  directory, its Dependabot entries and its vulnerability check in the security
+  workflow are gone; the backend already exports `gnoland_missed_blocks` (per
+  validator, counted per day) and `gnoland_consecutive_missed_blocks`. The code
+  stays in the git history.
+- **go-jose v4.1.9, TypeScript held below 6.1** — `go-jose/go-jose/v4` moves
+  from v4.1.8 to v4.1.9 in the backend. Dependabot no longer proposes
+  TypeScript 6.1 or later: `typescript-eslint` does not support it yet.
 - **GitHub Actions updated** — `actions/setup-node` to v7.2.0,
   `docker/metadata-action` to v6.2.0, `docker/build-push-action` to v7.4.0,
   `docker/login-action` to v4.8.0 and, in the manual production deploy,
