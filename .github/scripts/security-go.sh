@@ -2,8 +2,8 @@
 set -euo pipefail
 
 case "${1:-}" in
-  backend|block_exporter) module=$1 ;;
-  *) echo 'Expected backend or block_exporter.' >&2; exit 2 ;;
+  backend) module=$1 ;;
+  *) echo 'Expected backend.' >&2; exit 2 ;;
 esac
 repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repository/$module"

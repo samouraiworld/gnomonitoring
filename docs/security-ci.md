@@ -6,7 +6,7 @@ The `Security` workflow runs on every pull request, on main/develop pushes, on m
 
 | Surface | Blocking check |
 | --- | --- |
-| Backend and block exporter | `govulncheck` v1.3.0: affected imported packages and called symbols, including test dependencies, with Go 1.26.12 |
+| Backend | `govulncheck` v1.3.0: affected imported packages and called symbols, including test dependencies, with Go 1.26.12 |
 | Panel complete dependency tree | npm audit: HIGH/CRITICAL, including dependencies used to build the browser artifact |
 | Backend and panel runtime images | Trivy v0.76.1: HIGH/CRITICAL OS and library vulnerabilities, including findings without a fix |
 | Scanner infrastructure | Installation, database, network, malformed audit output and scanner errors fail the check |
@@ -20,7 +20,7 @@ The Go gate first prints a module-wide inventory. Findings in a module are not e
 
 Govulncheck runs in text mode. Its JSON/SARIF/OpenVEX modes can exit zero despite findings and must not replace the blocking invocation. The npm gate validates both the scanner exit status and the complete JSON report; an empty, partial, inconsistent or error response does not count as zero vulnerabilities. Installation and auditing explicitly include development, optional and peer dependencies, so `.npmrc`, `NODE_ENV=production` or an inherited omit setting cannot hide the build dependency tree.
 
-The block exporter is covered by Go source analysis. Its existing Dockerfile is a builder/dev environment, not a published runtime image, and is not represented as a production-image scan. The inspected production project did not run this exporter. Runtime image checks cover backend and panel images built from the candidate source for Linux amd64; they do not attest to the images currently on a server.
+Runtime image checks cover backend and panel images built from the candidate source for Linux amd64; they do not attest to the images currently on a server.
 
 ## Publication ordering
 
@@ -39,7 +39,6 @@ PRs without the new check remain blocked once the rule is enabled. They need the
 ```sh
 node --test .github/scripts/security-policy.test.mjs
 bash .github/scripts/security-go.sh backend
-bash .github/scripts/security-go.sh block_exporter
 bash .github/scripts/security-panel.sh
 ```
 

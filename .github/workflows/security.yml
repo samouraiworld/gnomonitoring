@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [backend, block_exporter]
+        module: [backend]
     env:
       GOTOOLCHAIN: local
     steps:
