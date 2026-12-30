@@ -34,7 +34,6 @@ require (
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/dgraph-io/ristretto/v2 v2.4.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/emicklei/dot v1.11.0 // indirect
 	github.com/glebarez/go-sqlite v1.21.2 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
@@ -95,7 +94,7 @@ require (
 )
 
 require (
-	github.com/gnolang/gno v1.8.1
+	github.com/gnolang/gno v1.10.0
 	github.com/prometheus/client_golang v1.23.0
 	golang.org/x/net v0.64.0 // indirect
 	gorm.io/gorm v1.30.1
