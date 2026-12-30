@@ -1,0 +1,95 @@
+# Weekly version updates. Minor and patch updates share one pull request per
+# ecosystem and directory; a major update gets its own pull request.
+#
+# Go: by default Dependabot only proposes version updates for the modules
+# go.mod requires directly. "// indirect" modules move with their parent, or
+# through a security update if those are enabled in the repository settings.
+# A new Go major version (/v2, /v3...) is another module path and is never
+# proposed.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      backend-go:
+        patterns: ["*"]
+        # The gno version follows the chain: keep it in its own pull request.
+        exclude-patterns: ["github.com/gnolang/gno"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directory: /block_exporter
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      block-exporter-go:
+        patterns: ["*"]
+        exclude-patterns: ["github.com/gnolang/gno"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /panel
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      panel-npm:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # rehearsal/** is left out on purpose: its PostgreSQL digest is repeated in
+  # the Python tooling and the README, which Dependabot would not update.
+  - package-ecosystem: docker
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    # Every Go pin (go.mod toolchain, workflows, Dockerfiles, docs) moves in one
+    # change. A patch pull request here is the signal to move the others too.
+    ignore:
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      backend-docker:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /block_exporter
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    # Every Go pin (go.mod toolchain, workflows, Dockerfiles, docs) moves in one
+    # change. A patch pull request here is the signal to move the others too.
+    ignore:
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      block-exporter-docker:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # A node update must also move node-version in .github/workflows/security.yml.
+  - package-ecosystem: docker
+    directory: /panel
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      panel-docker:
+        patterns: ["*"]
+        update-types: [minor, patch]

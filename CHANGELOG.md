@@ -9,6 +9,14 @@ Entries are ordered newest-first within each section.
 
 ### Security
 
+- **OpenTelemetry v1.48.0, minimatch 11.0.27, Dependabot updates** — in the
+  backend and block_exporter modules, update the indirect
+  `go.opentelemetry.io/otel` modules from v1.47.0 to v1.48.0
+  (GHSA-49pp-h3pg-v763, GHSA-fjhj-hvgg-j937, GHSA-g3pw-h497-xqr9); this also
+  moves `google.golang.org/grpc` from v1.83.2 to v1.85.0. In `panel/`, update
+  the build-only `minimatch` from 11.0.13 to 11.0.27 (GHSA-p9q2-3w37-w9wr). New
+  `.github/dependabot.yml`: weekly grouped pull requests for Go, npm, GitHub
+  Actions and Docker. No gnomonitoring code change.
 - **Part of the wallet create quota reserved for established addresses** —
   with `user_identity: gno_address`, the last 50 of the 200 creates per hour
   are for addresses that own an alert contact or an enabled webhook more than
