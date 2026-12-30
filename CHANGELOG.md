@@ -244,6 +244,14 @@ Entries are ordered newest-first within each section.
 
 ### Changed
 
+- **GitHub Actions updated** — `actions/setup-node` to v7.2.0,
+  `docker/metadata-action` to v6.2.0, `docker/build-push-action` to v7.4.0,
+  `docker/login-action` to v4.8.0 and, in the manual production deploy,
+  `appleboy/ssh-action` from v1.0.3 to v1.2.5, now pinned by commit SHA. That
+  version runs on the runner instead of in a container and downloads the
+  `drone-ssh` 1.8.2 binary from its GitHub release, without a checksum: the
+  commit SHA does not cover that binary. The deploy script and its inputs do
+  not change.
 - **Panel builds with Node 26 and ESLint 10** — the panel image and the
   `node-version` of the security workflow move from Node 22.23.4 to 26.15.1
   (LTS since 2026-10-28), with `@types/node` 26, and the runtime image from
