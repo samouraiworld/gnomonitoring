@@ -244,6 +244,14 @@ Entries are ordered newest-first within each section.
 
 ### Changed
 
+- **Panel builds with Node 26 and ESLint 10** — the panel image and the
+  `node-version` of the security workflow move from Node 22.23.4 to 26.15.1
+  (LTS since 2026-10-28), with `@types/node` 26, and the runtime image from
+  nginx 1.31.8 to 1.31.11. `eslint` and `@eslint/js` move to 10. The other npm
+  packages take their minor and patch updates (React 19.3.1, Vite 8.4.6).
+  `eslint-plugin-react-hooks` 7.1.1 is stricter: `npm run lint`, which CI does
+  not run, reports 44 findings instead of 33. TypeScript stays on 5.9:
+  `typescript-eslint` does not support 7 yet. No change to the panel source.
 - **Backend builds against gno v1.10.0** — `github.com/gnolang/gno` moves from
   v1.8.1 to v1.10.0, the version gnoland-1 runs. The RPC client calls and
   response types the backend uses do not change, so there is no code change.
