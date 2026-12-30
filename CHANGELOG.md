@@ -244,6 +244,11 @@ Entries are ordered newest-first within each section.
 
 ### Changed
 
+- **Backend builds against gno v1.10.0** — `github.com/gnolang/gno` moves from
+  v1.8.1 to v1.10.0, the version gnoland-1 runs. The RPC client calls and
+  response types the backend uses do not change, so there is no code change.
+  `go mod tidy` drops `emicklei/dot`. `block_exporter` keeps its own gno
+  version.
 - **Backend builds against gno v1.8.1** — the backend's
   `github.com/gnolang/gno` dependency moves from the August 2025 pseudo-version
   `v0.0.0-20250813140035-2b22f0bd37c7` to the `v1.8.1` release, the version
